@@ -233,7 +233,6 @@ Open an issue describing the creator outcome you want, not the technical impleme
 |---|---|---|
 | 0-8 | Core app, panel engine, Film Dictionary, Character Studio, Animatic, Script Reader, Style Vault | Done |
 | 6 | Motion layer: cloud clips, video transfer, motion library | Done |
-| 6 | Motion on your own computer (Wan 2.2, 24 GB graphics card) | Experimental |
 | 10 | Cloud generation (Pro and Studio) | Done |
 | 14 | Bundled one-click installer | Done |
 
