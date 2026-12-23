@@ -262,6 +262,9 @@ export default function VideoTransfer({
                 </button>
               ))}
             </div>
+            {mode === 'copy' && (
+              <p className="text-xs text-gray-500 mb-3">Works best with one person in the panel: with several, all of them may copy the movement. The clip has no sound.</p>
+            )}
             {mode === 'describe' && (
               <div className="mb-3">
                 <MotionEnginePicker engine={engine} onChange={setEngine} disabled={isGenerating} onOpenSettings={onOpenSettings} />
