@@ -221,11 +221,9 @@ export interface MotionClip {
   name: string;
   description: string;
   category: MotionCategory | string;
-  duration: number;
-  thumbnail: string | null;       // base64 SVG data URL rendered from first pose frame
+  thumbnail: string | null;       // base64 SVG data URL rendered from one frame of the movement
   poseSequencePath: string | null; // absolute path to pose_sequence.json (null for starter)
   tags: string[];
-  confidence: number;             // 0-100 quality score
   isStarter?: boolean;
 }
 

@@ -14,26 +14,26 @@ import { ollamaService, extractJSON } from './OllamaService';
 // ── Starter library index (bundled — works without Pexels API key) ────────────
 
 const STARTER_INDEX: Omit<MotionClip, 'thumbnail' | 'poseSequencePath'>[] = [
-  { id: 'walk-cycle',        name: 'Walk Cycle',        description: 'Natural walking forward motion with arm swing',                     category: 'walks',        duration: 2.0, tags: ['walk','walking','forward','stride'],                confidence: 94, isStarter: true },
-  { id: 'turn-reveal',       name: 'Turn Reveal',       description: 'Character turns from profile to face camera',                       category: 'turns',        duration: 1.5, tags: ['turn','reveal','rotate','cinematic'],              confidence: 91, isStarter: true },
-  { id: 'wave-greeting',     name: 'Wave Greeting',     description: 'Friendly overhead wave with arm raised and hand sweeping',          category: 'gestures',     duration: 1.5, tags: ['wave','greeting','hello','friendly'],              confidence: 96, isStarter: true },
-  { id: 'surprise-reaction', name: 'Surprise Reaction', description: 'Startled backward step, hands raised in shock',                    category: 'reactions',    duration: 1.0, tags: ['surprise','shock','startled','scared'],           confidence: 93, isStarter: true },
-  { id: 'punch-combo',       name: 'Punch Combo',       description: 'Fighting stance to extended punch, returning to guard',             category: 'combat',       duration: 1.5, tags: ['punch','fight','combat','strike'],                confidence: 89, isStarter: true },
-  { id: 'emotional-despair', name: 'Emotional Despair', description: 'Character slumps into despair, head bowing, shoulders dropping',   category: 'emotional',    duration: 2.0, tags: ['sad','despair','grief','emotional','sorrow'],     confidence: 92, isStarter: true },
-  { id: 'hero-reveal',       name: 'Hero Reveal',       description: 'Dramatic silhouette to triumphant arms-raised victory pose',       category: 'cinematic',    duration: 2.0, tags: ['hero','triumph','victory','cinematic','dramatic'], confidence: 97, isStarter: true },
-  { id: 'sprint-burst',      name: 'Sprint Burst',      description: 'Explosive sprint start, full running stride at speed',             category: 'running',      duration: 1.5, tags: ['run','sprint','fast','dash','athletic'],          confidence: 95, isStarter: true },
-  { id: 'dance-step',        name: 'Dance Step',        description: 'Simple rhythmic dance move with hip sway and arm swing',           category: 'dance',        duration: 2.0, tags: ['dance','rhythm','party','groove','celebrate'],    confidence: 88, isStarter: true },
-  { id: 'desk-work',         name: 'Desk Work',         description: 'Seated typing posture shifting to leaning forward in concentration',category: 'work',         duration: 2.5, tags: ['work','typing','office','desk','computer'],       confidence: 91, isStarter: true },
-  { id: 'sitting-idle',      name: 'Sitting Idle',      description: 'Relaxed seated pose shifting weight between casual positions',     category: 'sitting',      duration: 3.0, tags: ['sit','idle','relax','casual','rest'],             confidence: 93, isStarter: true },
-  { id: 'standing-idle',     name: 'Standing Idle',     description: 'Relaxed weight shift from neutral to contrapposto stance',         category: 'standing',     duration: 2.0, tags: ['stand','idle','neutral','wait','rest'],           confidence: 96, isStarter: true },
-  { id: 'stand-to-sit',      name: 'Stand to Sit',      description: 'Character lowers from standing through crouching into seated position', category: 'transitions', duration: 2.0, tags: ['transition','sit down','lower','chair'],       confidence: 90, isStarter: true },
-  { id: 'crowd-cheer',       name: 'Crowd Cheer',       description: 'Enthusiastic cheer with arms pumping up, celebration',            category: 'crowd',        duration: 1.5, tags: ['cheer','celebrate','crowd','victory','arms up'],  confidence: 87, isStarter: true },
-  { id: 'reach-upward',      name: 'Reach Upward',      description: 'Character stretches and reaches up toward something overhead',    category: 'nature',       duration: 1.5, tags: ['reach','stretch','up','grasp','nature'],         confidence: 94, isStarter: true },
-  { id: 'driving-pose',      name: 'Driving Pose',      description: 'Seated at wheel, slight forward lean, hands shifting position',   category: 'driving',      duration: 2.0, tags: ['drive','car','wheel','vehicle','seated'],        confidence: 89, isStarter: true },
-  { id: 'combat-defense',    name: 'Combat Defense',    description: 'Guard position dropping into defensive crouch, protecting head',  category: 'fight',        duration: 1.0, tags: ['defend','block','guard','combat','defensive'],   confidence: 92, isStarter: true },
-  { id: 'chase-sprint',      name: 'Chase Sprint',      description: 'Desperate full-body sprint with forward lean, arms driving',     category: 'chase',        duration: 1.5, tags: ['chase','run','pursue','sprint','escape'],        confidence: 93, isStarter: true },
-  { id: 'falling-stumble',   name: 'Falling Stumble',   description: 'Character loses balance and falls forward, arms reaching out',   category: 'falling',      duration: 1.0, tags: ['fall','stumble','trip','ground','down'],         confidence: 88, isStarter: true },
-  { id: 'romance-reach',     name: 'Romance Reach',     description: 'Tender reaching gesture toward someone, open embracing stance',  category: 'romance',      duration: 2.0, tags: ['romance','reach','tender','love','embrace'],     confidence: 91, isStarter: true },
+  { id: 'walk-cycle',        name: 'Walk Cycle',        description: 'Natural walking forward motion with arm swing',                     category: 'walks',        tags: ['walk','walking','forward','stride'],  isStarter: true },
+  { id: 'turn-reveal',       name: 'Turn Reveal',       description: 'Character turns from profile to face camera',                       category: 'turns',        tags: ['turn','reveal','rotate','cinematic'],  isStarter: true },
+  { id: 'wave-greeting',     name: 'Wave Greeting',     description: 'Friendly overhead wave with arm raised and hand sweeping',          category: 'gestures',     tags: ['wave','greeting','hello','friendly'],  isStarter: true },
+  { id: 'surprise-reaction', name: 'Surprise Reaction', description: 'Startled backward step, hands raised in shock',                    category: 'reactions',    tags: ['surprise','shock','startled','scared'],  isStarter: true },
+  { id: 'punch-combo',       name: 'Punch Combo',       description: 'Fighting stance to extended punch, returning to guard',             category: 'combat',       tags: ['punch','fight','combat','strike'],  isStarter: true },
+  { id: 'emotional-despair', name: 'Emotional Despair', description: 'Character slumps into despair, head bowing, shoulders dropping',   category: 'emotional',    tags: ['sad','despair','grief','emotional','sorrow'],  isStarter: true },
+  { id: 'hero-reveal',       name: 'Hero Reveal',       description: 'Dramatic silhouette to triumphant arms-raised victory pose',       category: 'cinematic',    tags: ['hero','triumph','victory','cinematic','dramatic'],  isStarter: true },
+  { id: 'sprint-burst',      name: 'Sprint Burst',      description: 'Explosive sprint start, full running stride at speed',             category: 'running',      tags: ['run','sprint','fast','dash','athletic'],  isStarter: true },
+  { id: 'dance-step',        name: 'Dance Step',        description: 'Simple rhythmic dance move with hip sway and arm swing',           category: 'dance',        tags: ['dance','rhythm','party','groove','celebrate'],  isStarter: true },
+  { id: 'desk-work',         name: 'Desk Work',         description: 'Seated typing posture shifting to leaning forward in concentration',category: 'work',         tags: ['work','typing','office','desk','computer'],  isStarter: true },
+  { id: 'sitting-idle',      name: 'Sitting Idle',      description: 'Relaxed seated pose shifting weight between casual positions',     category: 'sitting',      tags: ['sit','idle','relax','casual','rest'],  isStarter: true },
+  { id: 'standing-idle',     name: 'Standing Idle',     description: 'Relaxed weight shift from neutral to contrapposto stance',         category: 'standing',     tags: ['stand','idle','neutral','wait','rest'],  isStarter: true },
+  { id: 'stand-to-sit',      name: 'Stand to Sit',      description: 'Character lowers from standing through crouching into seated position', category: 'transitions', tags: ['transition','sit down','lower','chair'],  isStarter: true },
+  { id: 'crowd-cheer',       name: 'Crowd Cheer',       description: 'Enthusiastic cheer with arms pumping up, celebration',            category: 'crowd',        tags: ['cheer','celebrate','crowd','victory','arms up'],  isStarter: true },
+  { id: 'reach-upward',      name: 'Reach Upward',      description: 'Character stretches and reaches up toward something overhead',    category: 'nature',       tags: ['reach','stretch','up','grasp','nature'],  isStarter: true },
+  { id: 'driving-pose',      name: 'Driving Pose',      description: 'Seated at wheel, slight forward lean, hands shifting position',   category: 'driving',      tags: ['drive','car','wheel','vehicle','seated'],  isStarter: true },
+  { id: 'combat-defense',    name: 'Combat Defense',    description: 'Guard position dropping into defensive crouch, protecting head',  category: 'fight',        tags: ['defend','block','guard','combat','defensive'],  isStarter: true },
+  { id: 'chase-sprint',      name: 'Chase Sprint',      description: 'Desperate full-body sprint with forward lean, arms driving',     category: 'chase',        tags: ['chase','run','pursue','sprint','escape'],  isStarter: true },
+  { id: 'falling-stumble',   name: 'Falling Stumble',   description: 'Character loses balance and falls forward, arms reaching out',   category: 'falling',      tags: ['fall','stumble','trip','ground','down'],  isStarter: true },
+  { id: 'romance-reach',     name: 'Romance Reach',     description: 'Tender reaching gesture toward someone, open embracing stance',  category: 'romance',      tags: ['romance','reach','tender','love','embrace'],  isStarter: true },
 ];
 
 // ── Motion Library Service ────────────────────────────────────────────────────
@@ -52,7 +52,8 @@ class MotionLibraryService {
         let thumbnail: string | null = null;
         try {
           const seq = await this.loadStarterPoseSequence(meta.id);
-          if (seq.length > 0) thumbnail = renderPoseToDataURL(seq[0], 120, 160);
+          // The middle of the movement shows best what it is; many begin with plain standing.
+          if (seq.length > 0) thumbnail = renderPoseToDataURL(seq[Math.floor(seq.length / 2)], 120, 160);
         } catch { /* thumbnail stays null */ }
         return {
           ...meta,

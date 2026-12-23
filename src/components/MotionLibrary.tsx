@@ -161,16 +161,6 @@ function ClipCard({ clip, selected, onClick }: ClipCardProps) {
           </div>
         )}
 
-        {/* Confidence badge */}
-        <div className="absolute top-1 right-1 px-1 py-0.5 bg-black/60 rounded text-[9px] text-gray-400 backdrop-blur-sm">
-          {clip.confidence}%
-        </div>
-
-        {/* Duration badge */}
-        <div className="absolute bottom-1 left-1 px-1 py-0.5 bg-black/60 rounded text-[9px] text-violet-300 backdrop-blur-sm">
-          {clip.duration}s
-        </div>
-
         {/* Custom badge */}
         {!clip.isStarter && !clip.poseSequencePath?.includes('user_') && (
           <div className="absolute top-1 left-1 px-1 py-0.5 bg-violet-900/80 border border-violet-700/60 rounded text-[9px] text-violet-300 backdrop-blur-sm">
@@ -478,8 +468,6 @@ export default function MotionLibrary({
                   <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">{selectedClip.description}</p>
                   <div className="flex flex-wrap gap-1 mt-2">
                     <span className="px-1.5 py-0.5 bg-gray-800 rounded text-[9px] text-gray-400 font-mono">{selectedClip.category}</span>
-                    <span className="px-1.5 py-0.5 bg-gray-800 rounded text-[9px] text-gray-400">{selectedClip.duration}s</span>
-                    <span className="px-1.5 py-0.5 bg-gray-800 rounded text-[9px] text-gray-400">{selectedClip.confidence}% confidence</span>
                     {selectedClip.tags.slice(0, 4).map((tag) => (
                       <span key={tag} className="px-1.5 py-0.5 bg-violet-900/30 border border-violet-800/30 rounded text-[9px] text-violet-400">
                         {tag}
