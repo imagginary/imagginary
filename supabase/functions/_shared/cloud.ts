@@ -168,6 +168,9 @@ async function measured(url: string, feature: Feature, what: string, deps: Deps)
   return Math.min(seconds, max);
 }
 
+const ONE_POSE = 'Image 2 is a pose skeleton. Redraw image 1 so that its main character takes exactly the pose of that skeleton. The skeleton shows only the pose: the character keeps the size and place in the frame that they have in image 1. Keep the same character, clothing, background, lighting, framing and drawing style as image 1. Do not draw the skeleton.';
+const TWO_POSES = 'Image 2 shows the pose skeletons of two people. Redraw image 1 so that its two characters take exactly these poses together: the character on the left of image 1 takes the pose of the left skeleton, and the character on the right takes the pose of the right skeleton. How close they are and where they touch follow the skeletons. Each character stays on their own side and keeps their own face, hair and clothing: do not mix them up, and do not add or remove anyone. Keep the same background, lighting and drawing style as image 1. Do not draw the skeletons.';
+
 async function buildJob(feature: Feature, p: Body, a: Account, deps: Deps): Promise<Job> {
   const { model } = FEATURES[feature];
   switch (feature) {
@@ -211,7 +214,7 @@ async function buildJob(feature: Feature, p: Body, a: Account, deps: Deps): Prom
       return {
         model, cost: creditCost('pose'),
         input: {
-          prompt: `Image 2 is a pose skeleton. Redraw image 1 so that its main character takes exactly the pose of that skeleton. The skeleton shows only the pose: the character keeps the size and place in the frame that they have in image 1. Keep the same character, clothing, background, lighting, framing and drawing style as image 1. Do not draw the skeleton. ${cleanPrompt(String(p.prompt ?? '')).slice(0, 1500)}`.trim(),
+          prompt: `${p.people === 2 ? TWO_POSES : ONE_POSE} ${cleanPrompt(String(p.prompt ?? '')).slice(0, 1500)}`.trim(),
           image_urls: [assertFalUrl(p.image_url, 'Image'), assertFalUrl(p.pose_url, 'Pose')], output_format: 'png',
         },
       };

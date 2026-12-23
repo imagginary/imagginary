@@ -1,4 +1,4 @@
-/** Picks one pose from the library and redraws the panel's character in it. */
+/** Picks one pose from the library and redraws the panel's character, or its two characters, in it. */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
@@ -11,6 +11,7 @@ import {
   Film,
   Sparkles,
   AlertCircle,
+  ArrowLeftRight,
 } from 'lucide-react';
 
 import { Panel } from '../types';
@@ -20,10 +21,13 @@ import {
   PoseKeyframe,
   PoseCategory,
   searchPoses,
+  poseFigures,
+  describePose,
+  hasRoles,
   SKELETON_CONNECTIONS,
 } from '../data/PoseVocabulary';
-import { buildKeyframeSequence, expandSequence, matchPoseTemplates } from '../services/PoseEngineService';
-import { creditCost } from '../services/LicenseService';
+import { buildKeyframeSequence, expandSequence, matchPoseTemplates, poseBoxRatio } from '../services/PoseEngineService';
+import { licenseService, creditCost } from '../services/LicenseService';
 
 // ── Props ────────────────────────────────────────────────────────────────────
 
@@ -34,6 +38,7 @@ interface PoseEditorProps {
   onGenerate: (params: {
     poseTemplateIds: string[];
     description: string;
+    swapped?: boolean;
   }) => Promise<void>;
   /** The local pose model is missing: offer the download. */
   needsModel?: boolean;
@@ -53,24 +58,27 @@ const CATEGORIES: { id: PoseCategory | 'all'; label: string }[] = [
   { id: 'expressive', label: 'Expressive' },
   { id: 'ground', label: 'Ground' },
   { id: 'cinematic', label: 'Cinematic' },
+  { id: 'duo', label: 'Two people' },
 ];
 
 
 // ── Stick Figure SVG Renderer ─────────────────────────────────────────────────
 
 interface StickFigureProps {
-  keyframe: PoseKeyframe;
-  width?: number;
+  /** One person, or two from left to right. */
+  figures: PoseKeyframe[];
   height?: number;
   dim?: boolean;
   highlight?: boolean;
 }
 
-function StickFigure({ keyframe, width = 80, height = 108, dim = false, highlight = false }: StickFigureProps) {
-  const joints = keyframe.joints;
+function StickFigure({ figures, height = 108, dim = false, highlight = false }: StickFigureProps) {
+  const width = height * poseBoxRatio(figures.length);
   const opacity = dim ? 0.35 : 1;
-  const lineColor = highlight ? '#c4b5fd' : '#7c3aed';
-  const dotColor = highlight ? '#ddd6fe' : '#a78bfa';
+  // The second person has another colour, so that two people who touch stay easy to tell apart.
+  const colors = highlight
+    ? [{ line: '#c4b5fd', dot: '#ddd6fe' }, { line: '#5eead4', dot: '#99f6e4' }]
+    : [{ line: '#7c3aed', dot: '#a78bfa' }, { line: '#0d9488', dot: '#2dd4bf' }];
 
   return (
     <svg
@@ -80,35 +88,39 @@ function StickFigure({ keyframe, width = 80, height = 108, dim = false, highligh
       style={{ opacity }}
       aria-hidden
     >
-      {SKELETON_CONNECTIONS.map(([a, b]) => {
-        const ja = joints[a];
-        const jb = joints[b];
-        if (!ja || !jb) return null;
-        return (
-          <line
-            key={`${a}-${b}`}
-            x1={(ja.x * width).toFixed(1)}
-            y1={(ja.y * height).toFixed(1)}
-            x2={(jb.x * width).toFixed(1)}
-            y2={(jb.y * height).toFixed(1)}
-            stroke={lineColor}
-            strokeWidth={highlight ? 2.5 : 2}
-            strokeLinecap="round"
-          />
-        );
-      })}
-      {joints.map((j, i) => {
-        if (!j) return null;
-        return (
-          <circle
-            key={i}
-            cx={(j.x * width).toFixed(1)}
-            cy={(j.y * height).toFixed(1)}
-            r={i < 5 ? 3.5 : 2.5}
-            fill={dotColor}
-          />
-        );
-      })}
+      {figures.map(({ joints }, person) => (
+        <g key={person}>
+          {SKELETON_CONNECTIONS.map(([a, b]) => {
+            const ja = joints[a];
+            const jb = joints[b];
+            if (!ja || !jb) return null;
+            return (
+              <line
+                key={`${a}-${b}`}
+                x1={(ja.x * width).toFixed(1)}
+                y1={(ja.y * height).toFixed(1)}
+                x2={(jb.x * width).toFixed(1)}
+                y2={(jb.y * height).toFixed(1)}
+                stroke={colors[person].line}
+                strokeWidth={highlight ? 2.5 : 2}
+                strokeLinecap="round"
+              />
+            );
+          })}
+          {joints.map((j, i) => {
+            if (!j) return null;
+            return (
+              <circle
+                key={i}
+                cx={(j.x * width).toFixed(1)}
+                cy={(j.y * height).toFixed(1)}
+                r={i < 5 ? 3.5 : 2.5}
+                fill={colors[person].dot}
+              />
+            );
+          })}
+        </g>
+      ))}
     </svg>
   );
 }
@@ -125,15 +137,15 @@ function PoseCard({ template, selected, onClick }: PoseCardProps) {
   return (
     <button
       onClick={onClick}
-      title={template.description}
-      className={`relative flex flex-col items-center gap-1 p-2 rounded-lg border transition-all text-left ${
+      title={describePose(template)}
+      className={`${template.partner ? 'col-span-2 ' : ''}relative flex flex-col items-center gap-1 p-2 rounded-lg border transition-all text-left ${
         selected
           ? 'border-violet-500 bg-violet-900/30 shadow-md shadow-violet-900/40'
           : 'border-gray-700 bg-gray-900 hover:border-gray-500 hover:bg-gray-800'
       }`}
     >
-      <div className="w-[80px] h-[108px] flex items-center justify-center">
-        <StickFigure keyframe={template.keyframe} highlight={selected} />
+      <div className="h-[108px] flex items-center justify-center">
+        <StickFigure figures={poseFigures(template)} highlight={selected} />
       </div>
       <span className="text-[10px] text-center text-gray-300 leading-tight line-clamp-2 w-full">
         {template.name}
@@ -187,7 +199,7 @@ function SequencePreview({ frames, fps = 8 }: SequencePreviewProps) {
   return (
     <div className="flex flex-col items-center gap-2">
       <div className="bg-gray-900 border border-gray-700 rounded-lg p-3">
-        <StickFigure keyframe={current} width={100} height={135} highlight />
+        <StickFigure figures={[current]} height={135} highlight />
       </div>
       <div className="flex items-center gap-2">
         <button
@@ -229,6 +241,7 @@ export default function PoseEditor({
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<PoseCategory | 'all'>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [swapped, setSwapped] = useState(false);
   const [description, setDescription] = useState('');
   const [autoMatchDone, setAutoMatchDone] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
@@ -239,7 +252,7 @@ export default function PoseEditor({
   // Derive filtered library
   const filteredPoses = React.useMemo(() => {
     let list = search.trim()
-      ? searchPoses(search, 50)
+      ? searchPoses(search, POSE_VOCABULARY.length)
       : POSE_VOCABULARY;
     if (categoryFilter !== 'all') {
       list = list.filter((p) => p.category === categoryFilter);
@@ -253,7 +266,7 @@ export default function PoseEditor({
     setAutoMatchDone(true);
     const seed = panel.motionDescription || panel.shotDescription;
     if (seed) {
-      const matches = matchPoseTemplates(seed, 1);
+      const matches = matchPoseTemplates(seed, 1, panel.characters.length);
       if (matches.length > 0) {
         setSelectedIds(matches.map((m) => m.id));
         setDescription(seed);
@@ -272,16 +285,18 @@ export default function PoseEditor({
 
   const togglePose = useCallback((id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? [] : [id]));
+    setSwapped(false);
   }, []);
 
   const handleAutoMatch = () => {
     if (!description.trim()) return;
-    const matches = matchPoseTemplates(description, 1);
+    const matches = matchPoseTemplates(description, 1, panel.characters.length);
     setSelectedIds(matches.map((m) => m.id));
+    setSwapped(false);
   };
 
   const handleGenerate = () => {
-    if (selectedIds.length > 0) onGenerate({ poseTemplateIds: selectedIds, description });
+    if (selectedIds.length > 0) onGenerate({ poseTemplateIds: selectedIds, description, swapped });
   };
 
   const handleDownloadControlnet = async () => {
@@ -300,7 +315,7 @@ export default function PoseEditor({
       const result = await window.electronAPI?.downloadControlnetOpenpose?.();
       if (result?.success) {
         onModelInstalled?.();
-        await onGenerate({ poseTemplateIds: selectedIds, description });
+        await onGenerate({ poseTemplateIds: selectedIds, description, swapped });
       } else {
         setDownloadError(result?.error ?? 'Download failed. Please try again.');
       }
@@ -319,6 +334,7 @@ export default function PoseEditor({
     .filter((t): t is PoseTemplate => !!t);
 
   const canGenerate = selectedIds.length > 0 && !isGenerating;
+  const pair = selectedTemplates[0]?.partner ? selectedTemplates[0] : null;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
@@ -333,7 +349,7 @@ export default function PoseEditor({
             <div>
               <h2 className="text-sm font-semibold text-gray-100">Pose Engine</h2>
               <p className="text-[10px] text-gray-500">
-                Pick a pose and redraw this panel's character in it. Works best with one person in the shot.
+                Pick a pose and redraw the panel in it. With two people in the shot, use a pose from “Two people”.
               </p>
             </div>
           </div>
@@ -429,13 +445,34 @@ export default function PoseEditor({
 
             <p className="shrink-0 text-xs text-gray-400">
               {selectedTemplates[0]
-                ? <><span className="text-gray-200 font-medium">{selectedTemplates[0].name}</span> — {selectedTemplates[0].description}</>
+                ? <><span className="text-gray-200 font-medium">{selectedTemplates[0].name}</span> — {describePose(selectedTemplates[0], swapped)}</>
                 : 'Pick a pose in the library, or describe the action and let the app find one.'}
             </p>
 
             {/* Animated preview */}
             <div className="flex-1 flex flex-col items-center justify-center min-h-0">
-              <SequencePreview frames={previewFrames} fps={8} />
+              {pair ? (
+                <div className="flex flex-col items-center gap-3">
+                  <div className="bg-gray-900 border border-gray-700 rounded-lg p-3">
+                    <StickFigure figures={poseFigures(pair, swapped)} height={180} highlight />
+                  </div>
+                  {hasRoles(pair) && (
+                    <button
+                      onClick={() => setSwapped((v) => !v)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs font-medium transition-colors"
+                    >
+                      <ArrowLeftRight className="w-3 h-3" />
+                      Swap roles
+                    </button>
+                  )}
+                  <p className="text-xs text-gray-500 text-center max-w-xs">
+                    Both people must already be in the panel. They stay on their side.
+                    {!licenseService.hasCredits(creditCost('pose')) && ' Without credits your own computer draws this, and it often mixes up faces and clothes.'}
+                  </p>
+                </div>
+              ) : (
+                <SequencePreview frames={previewFrames} fps={8} />
+              )}
             </div>
 
             {/* Pro gate / ControlNet download / Generate button */}

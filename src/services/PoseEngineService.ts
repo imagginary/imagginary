@@ -10,6 +10,8 @@ import {
   PoseKeyframe,
   SKELETON_CONNECTIONS,
   searchPoses,
+  poseFigures,
+  describePose,
   Joint,
 } from '../data/PoseVocabulary';
 import { licenseService, creditCost } from './LicenseService';
@@ -26,8 +28,12 @@ export interface PoseGenerationParams {
   description: string;
   /** Selected pose template IDs (in order). */
   poseTemplateIds: string[];
+  /** In a pose with two people: the other person does it. */
+  swapped?: boolean;
   /** What the panel shows. The local engine redraws most of the picture, so it needs to be told. */
   scene?: string;
+  /** The names and looks of the panel's characters. In a pose with two people they help to keep the two apart. */
+  cast?: string;
   onProgress?: ProgressFn;
 }
 
@@ -109,10 +115,13 @@ export function expandSequence(
 
 /**
  * Match pose template(s) from a natural-language description.
- * Returns up to `maxResults` templates, ranked by relevance.
+ * Returns up to `maxResults` templates, ranked by relevance. `people` is how many characters the panel has:
+ * one person never gets a pose for two, and with two people those poses come first.
  */
-export function matchPoseTemplates(description: string, maxResults = 3): PoseTemplate[] {
-  return searchPoses(description, maxResults);
+export function matchPoseTemplates(description: string, maxResults = 3, people = 1): PoseTemplate[] {
+  const found = searchPoses(description, POSE_VOCABULARY.length);
+  const pairs = people > 1 ? found.filter((p) => p.partner) : [];
+  return [...pairs, ...found.filter((p) => !p.partner)].slice(0, maxResults);
 }
 
 // ── SVG Renderer ─────────────────────────────────────────────────────────────
@@ -182,11 +191,11 @@ const OPENPOSE_COLORS = [
   [0, 255, 0], [0, 255, 85], [0, 255, 170], [0, 255, 255], [0, 170, 255], [0, 85, 255],
   [0, 0, 255], [85, 0, 255], [170, 0, 255], [255, 0, 255], [255, 0, 170], [255, 0, 85],
 ];
-/** Poses are drawn in a 3:4 box. Keeping that shape stops wide panels from stretching the body. */
-const POSE_BOX_RATIO = 3 / 4;
+/** Poses are drawn in a box of a fixed shape, so that wide panels do not stretch the body: 3:4 for one person, 4:3 for two. */
+export const poseBoxRatio = (people: number): number => (people > 1 ? 4 / 3 : 3 / 4);
 
 /** Draws a pose as an OpenPose skeleton on black, at the size of the panel. */
-export function renderPoseToOpenposePNG(keyframe: PoseKeyframe, width: number, height: number): string {
+export function renderPoseToOpenposePNG(figures: PoseKeyframe[], width: number, height: number): string {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -194,44 +203,49 @@ export function renderPoseToOpenposePNG(keyframe: PoseKeyframe, width: number, h
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, width, height);
 
-  const boxHeight = Math.min(height, width / POSE_BOX_RATIO);
-  const boxWidth = boxHeight * POSE_BOX_RATIO;
+  const ratio = poseBoxRatio(figures.length);
+  const boxHeight = Math.min(height, width / ratio);
+  const boxWidth = boxHeight * ratio;
   const left = (width - boxWidth) / 2;
   const top = (height - boxHeight) / 2;
-
-  const { joints } = keyframe;
-  const [ls, rs] = [joints[5], joints[6]];
-  const neck = ls && rs ? { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 } : null;
-  const points = OPENPOSE_FROM_COCO.map((i) => {
-    const joint = i < 0 ? neck : joints[i];
-    return joint ? { x: left + joint.x * boxWidth, y: top + joint.y * boxHeight } : null;
-  });
 
   const stick = Math.max(2, boxHeight / 128);
   ctx.lineCap = 'round';
   ctx.lineWidth = stick * 2;
-  OPENPOSE_LIMBS.forEach(([a, b], i) => {
-    const [from, to] = [points[a], points[b]];
-    if (!from || !to) return;
-    ctx.strokeStyle = `rgb(${OPENPOSE_COLORS[i].map((c) => Math.round(c * 0.6)).join(',')})`;
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.lineTo(to.x, to.y);
-    ctx.stroke();
-  });
-  points.forEach((point, i) => {
-    if (!point) return;
-    ctx.fillStyle = `rgb(${OPENPOSE_COLORS[i].join(',')})`;
-    ctx.beginPath();
-    ctx.arc(point.x, point.y, stick, 0, Math.PI * 2);
-    ctx.fill();
-  });
+
+  for (const { joints } of figures) {
+    const [ls, rs] = [joints[5], joints[6]];
+    const neck = ls && rs ? { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 } : null;
+    const points = OPENPOSE_FROM_COCO.map((i) => {
+      const joint = i < 0 ? neck : joints[i];
+      return joint ? { x: left + joint.x * boxWidth, y: top + joint.y * boxHeight } : null;
+    });
+
+    OPENPOSE_LIMBS.forEach(([a, b], i) => {
+      const [from, to] = [points[a], points[b]];
+      if (!from || !to) return;
+      ctx.strokeStyle = `rgb(${OPENPOSE_COLORS[i].map((c) => Math.round(c * 0.6)).join(',')})`;
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+    });
+    points.forEach((point, i) => {
+      if (!point) return;
+      ctx.fillStyle = `rgb(${OPENPOSE_COLORS[i].join(',')})`;
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, stick, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
   return canvas.toDataURL('image/png');
 }
 
 /** The word "storyboard" stays out: it makes these models draw a page with several small pictures. */
-export function localPosePrompt(pose: string, scene?: string): string {
-  return [`(${pose}:1.4)`, scene || 'film still, dramatic light'].join(', ').replace(/\bstoryboard( panel| sketch)?\b/gi, 'drawing');
+export function localPosePrompt(pose: string, scene?: string, people = 1): string {
+  // "solo" in the scene of a panel would remove the second person.
+  const place = people > 1 ? scene?.replace(/\bsolo\b,?\s*/gi, '') : scene;
+  return [`(${pose}:1.4)`, people > 1 && '(two people:1.3)', place || 'film still, dramatic light'].filter(Boolean).join(', ').replace(/\bstoryboard( panel| sketch)?\b/gi, 'drawing');
 }
 
 /** ComfyUI workflow: redraw the panel, guided by the skeleton. Core nodes only. */
@@ -271,22 +285,24 @@ function imageSize(dataUrl: string): Promise<{ width: number; height: number }> 
 
 class PoseEngineService {
   /** Redraws the panel with its character in the chosen pose. */
-  async generatePoseAnimation({ imageData, description, poseTemplateIds, scene, onProgress }: PoseGenerationParams): Promise<PoseGenerationResult> {
+  async generatePoseAnimation({ imageData, description, poseTemplateIds, swapped, scene, cast, onProgress }: PoseGenerationParams): Promise<PoseGenerationResult> {
     const templates = poseTemplateIds.length > 0
       ? poseTemplateIds.map((id) => POSE_VOCABULARY.find((p) => p.id === id)).filter((t): t is PoseTemplate => !!t)
       : matchPoseTemplates(description);
     if (templates.length === 0) throw new Error('No matching pose found. Try describing the pose differently.');
 
     onProgress?.(5, 'Drawing the pose…');
+    const figures = poseFigures(templates[0], swapped);
     const { width, height } = await imageSize(imageData);
-    const poseImageData = renderPoseToOpenposePNG(templates[0].keyframe, width, height);
+    const poseImageData = renderPoseToOpenposePNG(figures, width, height);
     // Only the first pose is drawn, so only its name may describe the picture.
-    const prompt = [description, templates[0].name, templates[0].description].filter(Boolean).join(', ');
+    const prompt = [description, templates[0].name, describePose(templates[0], swapped)].filter(Boolean).join(', ');
 
     if (licenseService.hasCredits(creditCost('pose'))) {
-      return { imageData: await runCloudMedia('cloud-pose', (api) => api.cloudPose({ imageData, poseImageData, prompt }), onProgress) };
+      const who = figures.length > 1 && cast ? ` The characters in image 1: ${cast}.` : '';
+      return { imageData: await runCloudMedia('cloud-pose', (api) => api.cloudPose({ imageData, poseImageData, prompt: prompt + who, people: figures.length }), onProgress) };
     }
-    return { imageData: await this.generateLocal(imageData, poseImageData, localPosePrompt(prompt, scene), onProgress) };
+    return { imageData: await this.generateLocal(imageData, poseImageData, localPosePrompt(prompt, scene, figures.length), onProgress) };
   }
 
   private async generateLocal(imageData: string, poseImageData: string, prompt: string, onProgress?: ProgressFn): Promise<string> {
