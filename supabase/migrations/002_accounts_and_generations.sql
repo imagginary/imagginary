@@ -225,7 +225,10 @@ REVOKE EXECUTE ON FUNCTION
   public.reverse_topup(TEXT),
   public.bump_usage(TEXT, TEXT, INTEGER)
 FROM PUBLIC, anon, authenticated;
+-- The first two are only for the functions that run until the new ones are deployed.
 GRANT EXECUTE ON FUNCTION
+  public.deduct_credits(TEXT, INTEGER, INTEGER),
+  public.add_topup_credits(TEXT, INTEGER),
   public.link_account(TEXT, TEXT, INTEGER, TEXT, TEXT, TEXT),
   public.accrue_credits(TEXT, INTEGER, INTEGER, INTEGER),
   public.reserve_generation(TEXT, TEXT, INTEGER, TEXT),

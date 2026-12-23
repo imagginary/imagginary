@@ -14,6 +14,14 @@ jobs:
   test:
     name: Types and tests
     runs-on: ubuntu-latest
+    services:
+      # Only for tests/database.test.mjs: an empty database that is thrown away afterwards.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
 
@@ -27,6 +35,8 @@ jobs:
 
       - run: npm run typecheck
       - run: npm test
+        env:
+          DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
 
   build-windows:
     name: Build (Windows)
@@ -95,6 +105,10 @@ jobs:
           DODO_PRO_ANNUAL_CHECKOUT_URL:    ${{ secrets.DODO_PRO_ANNUAL_CHECKOUT_URL }}
           DODO_STUDIO_ANNUAL_CHECKOUT_URL: ${{ secrets.DODO_STUDIO_ANNUAL_CHECKOUT_URL }}
         run: npm run dist -- --publish never
+
+      - name: Start the packaged app
+        timeout-minutes: 5
+        run: node scripts/start-test.mjs
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -201,6 +215,10 @@ jobs:
           DODO_STUDIO_ANNUAL_CHECKOUT_URL: ${{ secrets.DODO_STUDIO_ANNUAL_CHECKOUT_URL }}
         run: npm run dist -- --publish never
 
+      - name: Start the packaged app
+        timeout-minutes: 5
+        run: node scripts/start-test.mjs
+
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -239,7 +257,7 @@ jobs:
         run: mkdir -p resources/ollama/win resources/ollama/mac resources/bin
 
       - name: Install Linux build deps
-        run: sudo apt-get install -y rpm fuse libfuse2
+        run: sudo apt-get install -y rpm fuse libfuse2 xvfb
 
       - name: Download ffmpeg (linux amd64)
         run: |
@@ -275,6 +293,10 @@ jobs:
           DODO_STUDIO_ANNUAL_CHECKOUT_URL: ${{ secrets.DODO_STUDIO_ANNUAL_CHECKOUT_URL }}
         run: npm run dist -- --publish never
 
+      - name: Start the packaged app
+        timeout-minutes: 5
+        run: xvfb-run -a node scripts/start-test.mjs
+
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -285,52 +307,10 @@ jobs:
             release/latest-linux.yml
           if-no-files-found: warn
 
-  smoke-test:
-    name: Smoke Test (Linux headless)
-    runs-on: ubuntu-latest
-    needs: [build-linux]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Install virtual display
-        run: sudo apt-get install -y xvfb
-
-      - name: Start virtual display
-        run: |
-          Xvfb :99 -screen 0 1024x768x24 &
-          echo "DISPLAY=:99" >> $GITHUB_ENV
-
-      - name: Launch Electron app in background
-        run: |
-          npx electron . --no-sandbox > /tmp/electron.log 2>&1 &
-          echo "ELECTRON_PID=$!" >> $GITHUB_ENV
-
-      - name: Wait and verify app is still running
-        run: |
-          sleep 10
-          if kill -0 $ELECTRON_PID 2>/dev/null; then
-            echo "✓ Electron app is still running after 10 seconds — smoke test passed."
-            kill $ELECTRON_PID
-          else
-            echo "✗ Electron app exited prematurely — smoke test failed."
-            echo "--- Last lines of electron.log ---"
-            tail -30 /tmp/electron.log || true
-            echo "--- End of log ---"
-            exit 1
-          fi
-
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [test, build-windows, build-macos, build-linux, smoke-test]
+    needs: [test, build-windows, build-macos, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write

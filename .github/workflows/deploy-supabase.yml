@@ -34,12 +34,13 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          code=$(curl -s -o /dev/null -w '%{http_code}' "$SUPABASE_URL/rest/v1/generations?limit=0" -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $SUPABASE_ANON_KEY")
-          echo "generations table: HTTP $code"
-          # Access is denied (401 or 403) when the table exists. 404 means it does not.
-          case "$code" in
-            200|401|403) ;;
-            *) echo "::error::Run supabase/migrations/002_accounts_and_generations.sql first"; exit 1 ;;
+          answer=$(curl -s "$SUPABASE_URL/rest/v1/generations?limit=0" -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $SUPABASE_ANON_KEY")
+          echo "$answer"
+          # 42501 means "permission denied": the table is there, and closed to the app's public key as it should be.
+          # A missing table or a wrong key gives another answer.
+          case "$answer" in
+            *'"42501"'*) ;;
+            *) echo "::error::Run supabase/migrations/002_accounts_and_generations.sql first (or check SUPABASE_URL and SUPABASE_ANON_KEY)"; exit 1 ;;
           esac
 
       - uses: supabase/setup-cli@v1
