@@ -344,18 +344,18 @@ export const POSE_VOCABULARY: PoseTemplate[] = [
     id: 'action-kicking',
     name: 'Kicking',
     category: 'action',
-    description: 'High front kick — knee raised, leg extended.',
+    description: 'High kick — leg stretched out straight.',
     tags: ['kick', 'martial arts', 'fight'],
     keyframe: { joints: j(
-      [0.50, 0.08],
-      [0.47, 0.06], [0.53, 0.06],
-      [0.44, 0.07], [0.56, 0.07],
-      [0.42, 0.20], [0.58, 0.20],
-      [0.35, 0.30], [0.65, 0.30],
-      [0.30, 0.42], [0.70, 0.42],
-      [0.44, 0.52], [0.56, 0.52],
-      [0.44, 0.70], [0.68, 0.40],  // right knee raised
-      [0.44, 0.90], [0.80, 0.30],  // right foot extended
+      [0.36, 0.12],
+      [0.34, 0.10], [0.39, 0.10],
+      [0.30, 0.11], [0.41, 0.11],
+      [0.29, 0.24], [0.43, 0.23],
+      [0.24, 0.37], [0.50, 0.33],
+      [0.21, 0.49], [0.42, 0.40],
+      [0.38, 0.54], [0.47, 0.52],
+      [0.38, 0.73], [0.68, 0.44],
+      [0.38, 0.93], [0.89, 0.36],
     )},
   },
   {
@@ -856,7 +856,7 @@ export const POSE_VOCABULARY: PoseTemplate[] = [
     id: 'cinematic-lean-doorway',
     name: 'Leaning in Doorway',
     category: 'cinematic',
-    description: 'One arm raised against frame — cool, relaxed authority.',
+    description: 'Leaning in an open doorway, one hand high on the door frame — cool, relaxed authority.',
     tags: ['doorway', 'lean', 'cool', 'authority'],
     keyframe: { joints: j(
       [0.50, 0.19],
