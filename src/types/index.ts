@@ -79,6 +79,8 @@ export interface Character {
   multiViewStatus: MultiViewStatus;
   projectId: string;
   createdAt: number;
+  updatedAt?: number;
+  sharedPicture?: SharedPicture;
   // Legacy compatibility — kept so old project files still load
   referenceImages?: Record<string, string>;
   // Phase 9 — 3D Mesh / Turntable (Pro+)
@@ -101,6 +103,15 @@ export interface MeshGenerationProgress {
   pct: number;
   message: string;
   error?: string;
+}
+
+/** In a shared project: the name under which the team knows the picture that is here now. */
+export interface SharedPicture {
+  id: string;
+  /** Which local picture the name belongs to. After a redraw it no longer fits, and the new picture gets its own name. */
+  hash: string;
+  /** The teammate's picture is still on its way. */
+  missing?: boolean;
 }
 
 export interface PanelRevision {
@@ -144,6 +155,7 @@ export interface Panel {
   styleProfileId?: string | null;
   // Aspect ratio override — null means inherit from project.aspectRatioId
   aspectRatioId?: string | null;
+  sharedPicture?: SharedPicture;
   createdAt: number;
   updatedAt: number;
 }
@@ -178,6 +190,8 @@ export interface Project {
   filePath: string | null;
   // Project-level default aspect ratio — panels may override per-panel
   aspectRatioId?: string;
+  /** The last update from a teammate that this project contains (see SharedSession). */
+  sharedStep?: number;
   createdAt: number;
   updatedAt: number;
 }

@@ -19,6 +19,8 @@ import ShareProjectModal from './components/ShareProjectModal';
 import SharedStudioOnboarding from './components/SharedStudioOnboarding';
 import LoRATrainer from './components/LoRATrainer';
 import { sharedStudioService, SharedStudioEvent, SharedStudioConnectionStatus } from './services/SharedStudioService';
+import { missingPictures } from './services/sharedProject';
+import OpenInvite, { WaitingForTeam } from './components/OpenInvite';
 import ShotInput, { ShotConstraints } from './components/ShotInput';
 import CharacterLibrary from './components/CharacterLibrary';
 import RightSidebar from './components/RightSidebar';
@@ -200,6 +202,8 @@ export default function App() {
   const [showShareModal, setShowShareModal] = useState(false);
   const [showSharedStudioOnboarding, setShowSharedStudioOnboarding] = useState(false);
   const [collaboratorCursors, setCollaboratorCursors] = useState<Map<string, { userId: string; userName: string; panelId: string | null; x: number; y: number }>>(new Map());
+  const [invite, setInvite] = useState<{ projectId: string; supabaseUrl?: string; needsKey: boolean; hasWork: boolean } | null>(null);
+  const justLoaded = useRef(false);
   const [sharedStudioConnectionStatus, setSharedStudioConnectionStatus] = useState<SharedStudioConnectionStatus>('disconnected');
   const cursorBroadcastThrottle = useRef<ReturnType<typeof setTimeout> | null>(null);
   const progressRef = useRef(progress);
@@ -709,8 +713,9 @@ export default function App() {
     return true;
   }
 
-  async function handleSave() {
-    if (!window.electronAPI) return;
+  /** Returns false when nothing was saved. */
+  async function handleSave(): Promise<boolean> {
+    if (!window.electronAPI) return false;
     setIsSaving(true);
     try {
       let filePath = lastSavedPath.current ?? project.filePath;
@@ -720,12 +725,12 @@ export default function App() {
           defaultPath: `${project.title}.imagginary`,
           filters: [{ name: 'Imagginary', extensions: ['imagginary'] }],
         });
-        if (result.canceled || !result.filePath) return;
+        if (result.canceled || !result.filePath) return false;
         filePath = result.filePath;
       }
       const updated = { ...project, filePath, updatedAt: Date.now() };
       setProject(updated);
-      await saveProjectToPath(filePath, updated);
+      return await saveProjectToPath(filePath, updated);
     } finally {
       setIsSaving(false);
     }
@@ -739,6 +744,7 @@ export default function App() {
       properties: ['openFile'],
     });
     if (result.canceled || !result.filePaths?.[0]) return;
+    if (isSharedSession) await handleLeaveSharedSession(); // the team keeps its project
 
     const loadResult = await window.electronAPI.loadProject(result.filePaths[0]);
     if (!loadResult.success || !loadResult.data) {
@@ -781,6 +787,7 @@ export default function App() {
   }
 
   function handleNewProject() {
+    if (isSharedSession) void handleLeaveSharedSession(); // the team keeps its project
     const proj = createEmptyProject('Untitled Project');
     const firstPanel = createEmptyPanel(0);
     setProject({ ...proj, panels: [firstPanel] });
@@ -795,66 +802,9 @@ export default function App() {
   // ── Phase 13 — Shared Studio ──────────────────────────────────────────────────
   function handleSharedStudioEvent(event: SharedStudioEvent) {
     switch (event.type) {
-      case 'project_update':
-        setProject((prev) => {
-          // Merge characters: keep local additions not yet in the remote payload
-          const remoteCharIds = new Set(event.project.characters.map((c) => c.id));
-          const localOnlyChars = prev.characters.filter((c) => !remoteCharIds.has(c.id));
-          const mergedCharacters = [...event.project.characters, ...localOnlyChars];
-
-          // Merge panels: keep local additions not yet reflected in the remote payload
-          const remotePanelIds = new Set(event.project.panels.map((p) => p.id));
-          const localOnlyPanels = prev.panels.filter((p) => !remotePanelIds.has(p.id));
-
-          const mergedPanels = [
-            ...event.project.panels.map((incomingPanel) => {
-              const localPanel = prev.panels.find((p) => p.id === incomingPanel.id);
-              if (!localPanel) return incomingPanel;
-              // Keep local panel unchanged while it's actively generating (ref avoids stale closure)
-              if (progressRef.current?.panelId === localPanel.id) return localPanel;
-              // Pictures, clips and voices are not shared, so keep the ones on this computer
-              const { generatedImageData, generatedImagePath, motionClipData, motionClipPath, poseClipData, poseClipPath,
-                lipSyncData, lipSyncPath, voicePath, editHistory, revisions } = localPanel;
-              return { ...incomingPanel, generatedImageData, generatedImagePath, motionClipData, motionClipPath, poseClipData, poseClipPath,
-                lipSyncData, lipSyncPath, voicePath, editHistory, revisions };
-            }),
-            // Append panels added locally that haven't been broadcast yet
-            ...localOnlyPanels,
-          ];
-
-          const mergedProject = {
-            ...event.project,
-            filePath: prev.filePath, // where this computer saves it
-            characters: mergedCharacters,
-            panels: mergedPanels,
-          };
-
-          // If the active panel was deleted by a collaborator, redirect to the first available panel
-          // We need activePanelId from outer scope — read it via the ref pattern isn't needed here
-          // because setActivePanelId is a stable dispatch and this runs synchronously in the updater
-          setActivePanelId((currentActivePanelId) => {
-            const stillExists = mergedPanels.some((p) => p.id === currentActivePanelId);
-            if (!stillExists) {
-              // Show toast outside the updater — schedule via setTimeout to avoid setState-in-setState
-              if (currentActivePanelId && prev.panels.some((p) => p.id === currentActivePanelId)) {
-                setTimeout(() => setCloudToast('A collaborator removed the panel you were viewing'), 0);
-                setTimeout(() => setCloudToast(null), 4000);
-              }
-              return mergedPanels.length > 0 ? mergedPanels[0].id : null;
-            }
-            return currentActivePanelId;
-          });
-
-          return mergedProject;
-        });
-        break;
-      case 'state_response':
-        if (event.targetUserId !== sharedStudioService.getUserId()) return;
-        setProject((prev) => {
-          // Only apply if we joined with an empty project — first response wins
-          if (prev.panels.length > 0 && prev.panels.some(p => p.shotDescription || p.generatedImagePath)) return prev;
-          return { ...event.project, filePath: prev.filePath };
-        });
+      case 'loaded': // the team's project is here
+        lastSavedPath.current = null;
+        justLoaded.current = true;
         break;
       case 'cursor':
         setCollaboratorCursors(prev => {
@@ -886,15 +836,43 @@ export default function App() {
   const handleSharedStudioEventRef = useRef(handleSharedStudioEvent);
   useEffect(() => { handleSharedStudioEventRef.current = handleSharedStudioEvent; });
 
-  async function startSharedSession() {
+  /** Shares the open project, or opens a teammate's project instead of it. */
+  async function joinShared(projectId: string) {
+    setInvite(null);
+    setSessionUsers([]);
+    const load = projectId !== projectRef.current.id;
+    const joined = await sharedStudioService.joinProject(projectId, {
+      onEvent: (event) => handleSharedStudioEventRef.current(event),
+      getProject: () => projectRef.current,
+      setProject,
+    }, { load });
+    if (joined) { setIsSharedSession(true); return; }
+    await handleLeaveSharedSession();
+    showToast('Could not connect. Check the Supabase address and key in Settings → Shared Studio.');
+  }
+
+  function startSharedSession() {
     if (!licenseService.isStudio()) return;
+    if (isSharedSession) { void handleLeaveSharedSession(); return; }
     if (!sharedStudioService.isConfigured()) {
       setShowSharedStudioOnboarding(true);
       return;
     }
-    const joined = await sharedStudioService.joinProject(project.id, handleSharedStudioEventRef.current, () => projectRef.current);
-    if (joined) setIsSharedSession(true);
+    void joinShared(project.id);
   }
+
+  /** An invite link was opened. The key of the team's Supabase is needed once, and open work must not get lost. */
+  function openInvite(projectId: string, supabaseUrl: string | undefined) {
+    if (!licenseService.isStudio()) { showToast('This invite requires a Studio subscription to join'); return; }
+    if (sharedStudioService.isInSession() && sharedStudioService.getProjectId() === projectId) return;
+    const needsKey = !sharedStudioService.isConfigured() || (!!supabaseUrl && supabaseUrl !== settingsService.getKey('supabaseUrl'));
+    const open = projectRef.current;
+    const hasWork = open.id !== projectId && (open.characters.length > 0 || open.panels.some((p) => p.shotDescription || p.generatedImageData));
+    if (needsKey || hasWork) setInvite({ projectId, supabaseUrl, needsKey, hasWork });
+    else void joinShared(projectId);
+  }
+  const openInviteRef = useRef(openInvite);
+  useEffect(() => { openInviteRef.current = openInvite; });
 
   function handleCopyInviteLink() {
     const supabaseUrl = settingsService.getKey('supabaseUrl') || '';
@@ -915,43 +893,48 @@ export default function App() {
     if (cursorBroadcastThrottle.current) return;
     cursorBroadcastThrottle.current = setTimeout(() => {
       cursorBroadcastThrottle.current = null;
-    }, 50);
+    }, 150);
     sharedStudioService.broadcastCursor(panelId, x, y);
   }
 
   // Register connection-status listener whenever a shared session is active
   useEffect(() => {
     if (!isSharedSession) return;
+    setSharedStudioConnectionStatus(sharedStudioService.getConnectionStatus());
     sharedStudioService.setConnectionStatusListener(setSharedStudioConnectionStatus);
     return () => sharedStudioService.setConnectionStatusListener(() => {});
   }, [isSharedSession]);
 
-  // Broadcast project updates to teammates (1 second debounce)
+  // Tell teammates what changed, half a second after the last change
   useEffect(() => {
     if (!isSharedSession) return;
-    const timer = setTimeout(() => {
-      sharedStudioService.broadcastProjectUpdate(project);
-    }, 1000);
+    characterLibraryService.loadFromProject(project.characters);
+    const timer = setTimeout(() => sharedStudioService.projectChanged(), 500);
     return () => clearTimeout(timer);
   }, [project, isSharedSession]);
 
-  // Listen for deep-link join events from electron main process
+  // A teammate may have removed the panel that is open here, or changed its text
+  const sharedText = isSharedSession ? project.panels.find((p) => p.id === activePanelId)?.shotDescription : undefined;
+  const lastSharedText = useRef<{ id: string | null; text?: string }>({ id: null });
   useEffect(() => {
-    if (!window.electronAPI?.onSharedStudioJoin) return;
-    const cleanup = window.electronAPI.onSharedStudioJoin(({ projectId, supabaseUrl }: { projectId: string; supabaseUrl?: string }) => {
-      if (!licenseService.isStudio()) {
-        setCloudToast('This invite requires a Studio subscription to join');
-        setTimeout(() => setCloudToast(null), 5000);
-        return;
-      }
-      if (supabaseUrl) settingsService.save({ supabaseUrl });
-      if (!sharedStudioService.isConfigured()) { setShowSettings(true); return; }
-      sharedStudioService.joinProject(projectId, handleSharedStudioEventRef.current, () => projectRef.current).then((ok) => {
-        if (ok) setIsSharedSession(true);
-      });
-    });
-    return cleanup;
-  }, []);
+    if (!isSharedSession) return;
+    const loaded = justLoaded.current;
+    justLoaded.current = false;
+    if ((activePanelId || loaded) && !project.panels.some((p) => p.id === activePanelId)) {
+      if (!loaded) showToast('A teammate removed the panel you were viewing');
+      setActivePanelId(project.panels[0]?.id ?? null);
+      return;
+    }
+    const last = lastSharedText.current;
+    // Only when nothing else was typed here in the meantime
+    if (last.id === activePanelId && last.text !== sharedText) setShotInput((typed) => (typed === (last.text ?? '') ? sharedText ?? '' : typed));
+    lastSharedText.current = { id: activePanelId, text: sharedText };
+  }, [isSharedSession, project.panels, activePanelId, sharedText]);
+
+  // Listen for deep-link join events from electron main process
+  useEffect(() => window.electronAPI?.onSharedStudioJoin?.(
+    ({ projectId, supabaseUrl }: { projectId: string; supabaseUrl?: string }) => openInviteRef.current(projectId, supabaseUrl),
+  ), []);
 
   async function handleGenerateAnimatic() {
     setIsExporting(true);
@@ -1405,7 +1388,7 @@ export default function App() {
         serviceStatus={shownStatus}
         onNewProject={handleNewProject}
         onRenameProject={(title) => setProject((prev) => ({ ...prev, title, updatedAt: Date.now() }))}
-        onSaveProject={handleSave}
+        onSaveProject={() => { void handleSave(); }}
         onLoadProject={handleLoad}
         onGenerateAnimatic={handleGenerateAnimatic}
         onExportMotionComic={handleExportMotionComic}
@@ -1434,9 +1417,9 @@ export default function App() {
 
       {isSharedSession && (
         <SharedStudioPanel
-          projectId={project.id}
           users={sessionUsers}
           connectionStatus={sharedStudioConnectionStatus}
+          missingPictures={missingPictures(project).length}
           onInvite={() => setShowShareModal(true)}
           onLeave={handleLeaveSharedSession}
         />
@@ -1452,11 +1435,34 @@ export default function App() {
       {showSharedStudioOnboarding && (
         <SharedStudioOnboarding
           onClose={() => setShowSharedStudioOnboarding(false)}
-          onConfigured={async () => {
+          onConfigured={() => {
             setShowSharedStudioOnboarding(false);
-            const joined = await sharedStudioService.joinProject(project.id, handleSharedStudioEventRef.current, () => projectRef.current);
-            if (joined) setIsSharedSession(true);
+            void joinShared(project.id);
           }}
+        />
+      )}
+
+      {invite?.needsKey && (
+        <SharedStudioOnboarding
+          inviteUrl={invite.supabaseUrl ?? ''}
+          onClose={() => setInvite(null)}
+          onConfigured={() => {
+            if (invite.hasWork) setInvite({ ...invite, needsKey: false });
+            else void joinShared(invite.projectId);
+          }}
+        />
+      )}
+
+      {isSharedSession && sharedStudioService.isLoading() && (
+        <WaitingForTeam someoneHere={sessionUsers.length > 0} onCancel={() => { void handleLeaveSharedSession(); }} />
+      )}
+
+      {invite && !invite.needsKey && (
+        <OpenInvite
+          title={project.title}
+          onSave={async () => { if (await handleSave()) void joinShared(invite.projectId); }}
+          onDiscard={() => { void joinShared(invite.projectId); }}
+          onClose={() => setInvite(null)}
         />
       )}
 
