@@ -67,12 +67,12 @@ export interface FeaturePrice {
 export const FEATURES: Record<Feature, FeaturePrice> = {
   panel:           { label: 'Panel',                 model: 'meta/muse-image-2',                           credits: 1,   unit: 'image',          usd: 0.01,   minUnits: 1, maxUnits: 1 },
   character_panel: { label: 'Panel with characters', model: 'meta/muse-image-2/edit',                      credits: 1,   unit: 'image',          usd: 0.01,   minUnits: 1, maxUnits: 1 },
-  inpaint:         { label: 'Edit region',           model: 'fal-ai/z-image/turbo/inpaint',                credits: 2,   unit: 'image',          usd: 0.02,   minUnits: 1, maxUnits: 1 },
+  inpaint:         { label: 'Edit region',           model: 'blackforestlabs/flux-3.1/fast/edit-image',    credits: 2,   unit: 'image',          usd: 0.015,  minUnits: 1, maxUnits: 1 },
   pose:            { label: 'Pose',                  model: 'blackforestlabs/flux-3.1/fast/edit-image',    credits: 2,   unit: 'image',          usd: 0.015,  minUnits: 1, maxUnits: 1 },
   // Clips can run up to 0.7 s longer than the 5 s we ask for, at $0.04 per second.
   motion:          { label: 'Motion clip',           model: 'minimax/h3-max-turbo/image-to-video',         credits: 23,  unit: 'clip',           usd: 0.228,  minUnits: 1, maxUnits: 1 },
   motion_premium:  { label: 'Premium motion clip',   model: 'meta/muse-video-2/image-to-video',            credits: 40,  unit: 'clip',           usd: 0.40,   minUnits: 1, maxUnits: 1 },
-  motion_transfer: { label: 'Video transfer',        model: 'fal-ai/wan-motion',                           credits: 6,   unit: 'second',         usd: 0.06,   minUnits: 2, maxUnits: 10 },
+  motion_transfer: { label: 'Video transfer',        model: 'fal-ai/kling-video/v2.6/standard/motion-control', credits: 7, unit: 'second',       usd: 0.07,   minUnits: 3, maxUnits: 10 },
   lipsync:         { label: 'Lip sync',              model: 'fal-ai/kling-video/ai-avatar/v2/standard',    credits: 6,   unit: 'second',         usd: 0.0562, minUnits: 2, maxUnits: 60 },
   voice:           { label: 'Cloned voice',          model: 'cartesia/sonic-3.6',                          credits: 1,   unit: '150 characters', usd: 0.0075, minUnits: 1, maxUnits: 20 },
   lora:            { label: 'Style training',        model: 'fal-ai/krea-2-trainer',                       credits: 250, unit: 'training run',   usd: 2.40,   minUnits: 1, maxUnits: 1 },
@@ -101,6 +101,12 @@ export function cloudSize(width: unknown, height: unknown, allowLarge: boolean):
   const step = (n: number) => Math.max(256, Math.floor(n / 16 + 1e-6) * 16);
   return { width: step(Math.sqrt(area * ratio)), height: step(Math.sqrt(area / ratio)) };
 }
+
+/**
+ * Not offered for now: the app shows no voice cloning and no plan promises it. The code and its tests stay.
+ * To offer it again, set this to true and give the server a CARTESIA_API_KEY from a paid Cartesia plan.
+ */
+export const VOICE_CLONING: boolean = false;
 
 /** Free, included with a plan, but limited per day so one key cannot run up a bill. */
 export const DAILY_LIMITS = {

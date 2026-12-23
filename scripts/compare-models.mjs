@@ -11,6 +11,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { scenePrompt } from '../supabase/functions/_shared/cloud.ts';
 import { FEATURES } from '../supabase/functions/_shared/pricing.ts';
 
 const args = process.argv.slice(2);
@@ -26,7 +27,7 @@ const SHOTS = [
   ['Hands and a small object', `Close-up, two hands lighting a match over a torn map on a kitchen table, one candle, ${STYLE}`],
   ['Wide shot with depth', `Extreme wide shot, a lone rider crosses a frozen lake toward a burning village at dawn, tiny figure, vast sky, ${STYLE}`],
 ];
-const SAME_CHARACTER = 'Create a new film storyboard frame with the character shown in image 1. Keep the face, hair, build and clothing the same as in the reference. Scene: wide shot, the character runs down a spiral staircase, seen from above';
+const SAME_CHARACTER = 'Create a new picture with the character shown in image 1. Keep the face, hair, build and clothing the same as in the reference. Scene: wide shot, the character runs down a spiral staircase, seen from above';
 const POSE = 'Redraw image 1 so that its main character kneels on one knee and points to the left. Keep the same character, clothing, background, lighting, framing and drawing style as image 1.';
 const MOTION = 'The character slowly turns the head and looks into the camera, rain keeps falling, slow push in';
 
@@ -94,7 +95,7 @@ const escape = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': 
 async function runTest(test, index, image) {
   return Promise.all(test.models.map(async (m) => {
     try {
-      const { url, seconds } = await generate(m.id, m.input(test.prompt, image));
+      const { url, seconds } = await generate(m.id, m.input(test.video || test.prompt === POSE ? test.prompt : scenePrompt(test.prompt), image));
       const file = `${index + 1}-${m.id.replace(/\W+/g, '-')}.${test.video ? 'mp4' : 'png'}`;
       fs.writeFileSync(path.join(OUT, file), Buffer.from(await (await fetch(url)).arrayBuffer()));
       console.log(`  done    ${test.title}: ${m.id} (${seconds.toFixed(0)} s)`);

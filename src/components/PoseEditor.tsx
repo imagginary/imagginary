@@ -333,7 +333,7 @@ export default function PoseEditor({
             <div>
               <h2 className="text-sm font-semibold text-gray-100">Pose Engine</h2>
               <p className="text-[10px] text-gray-500">
-                Pick a pose and redraw this panel's character in it
+                Pick a pose and redraw this panel's character in it. Works best with one person in the shot.
               </p>
             </div>
           </div>
@@ -414,7 +414,7 @@ export default function PoseEditor({
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && handleAutoMatch()}
-                  placeholder="e.g. hero falls to her knees"
+                  placeholder="e.g. the woman on the left falls to her knees"
                   className="flex-1 bg-gray-900 border border-gray-700 focus:border-violet-500 rounded-lg px-3 py-1.5 text-xs text-gray-200 placeholder-gray-600 outline-none transition-colors"
                 />
                 <button

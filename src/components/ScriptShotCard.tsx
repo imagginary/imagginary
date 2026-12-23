@@ -78,7 +78,7 @@ export default function ScriptShotCard({
       <textarea
         rows={2}
         value={shot.shotDescription}
-        onChange={(e) => onChange({ ...shot, shotDescription: e.target.value })}
+        onChange={(e) => onChange({ ...shot, shotDescription: e.target.value, edited: true })}
         className="w-full bg-gray-800 border border-gray-700 focus:border-imagginary-500 rounded px-2.5 py-1.5 text-sm text-gray-100 placeholder-gray-600 outline-none transition-colors resize-none"
         placeholder="Shot description…"
       />

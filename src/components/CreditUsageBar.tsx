@@ -1,7 +1,7 @@
 import React from 'react';
 import { licenseService, ROLLOVER_MONTHS } from '../services/LicenseService';
 import { useCredits } from '../hooks/useCredits';
-import { FEATURES } from '../../supabase/functions/_shared/pricing';
+import { FEATURES, VOICE_CLONING } from '../../supabase/functions/_shared/pricing';
 import type { Feature } from '../../supabase/functions/_shared/pricing';
 
 const SHOWN: Feature[] = ['panel', 'character_panel', 'inpaint', 'pose', 'motion', 'motion_transfer', 'lipsync', 'motion_premium', 'voice', 'lora'];
@@ -39,7 +39,7 @@ export default function CreditUsageBar({ showCosts = false }: Props) {
       {showCosts && (
         <div className="space-y-1 pt-1">
           <p className="text-[9px] text-gray-600 font-medium uppercase tracking-wide">What things cost</p>
-          {SHOWN.filter((f) => f !== 'lora' || tier === 'studio').map((f) => {
+          {SHOWN.filter((f) => (f !== 'lora' || tier === 'studio') && (f !== 'voice' || VOICE_CLONING)).map((f) => {
             const { label, credits, unit } = FEATURES[f];
             return (
               <div key={f} className="flex justify-between text-[9px]">

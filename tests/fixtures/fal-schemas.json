@@ -597,6 +597,53 @@
    "video"
   ]
  },
+ "fal-ai/kling-video/v2.6/standard/motion-control": {
+  "required": [
+   "image_url",
+   "video_url",
+   "character_orientation"
+  ],
+  "props": {
+   "prompt": {
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   "image_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "keep_original_sound": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "character_orientation": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "image",
+     "video"
+    ]
+   },
+   "video_url": {
+    "types": [
+     "string"
+    ]
+   }
+  },
+  "returns": [
+   "video"
+  ]
+ },
  "fal-ai/krea-2-trainer": {
   "required": [
    "images_data_url"
@@ -870,64 +917,6 @@
     ]
    }
   }
- },
- "fal-ai/wan-motion": {
-  "required": [
-   "video_url",
-   "image_url"
-  ],
-  "props": {
-   "video_url": {
-    "types": [
-     "string"
-    ]
-   },
-   "seed": {
-    "types": [
-     "integer",
-     "null"
-    ]
-   },
-   "acceleration": {
-    "types": [
-     "string"
-    ],
-    "enum": [
-     "none",
-     "regular"
-    ]
-   },
-   "prompt": {
-    "types": [
-     "string"
-    ]
-   },
-   "image_url": {
-    "types": [
-     "string"
-    ]
-   },
-   "enable_safety_checker": {
-    "types": [
-     "boolean"
-    ]
-   },
-   "adapt_motion": {
-    "types": [
-     "boolean"
-    ]
-   },
-   "enhance_identity": {
-    "types": [
-     "boolean"
-    ]
-   }
-  },
-  "returns": [
-   "prompt",
-   "seed",
-   "video"
-  ]
  },
  "fal-ai/wan/v2.2-a14b/image-to-video/turbo": {
   "required": [

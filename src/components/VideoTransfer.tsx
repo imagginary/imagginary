@@ -279,7 +279,7 @@ export default function VideoTransfer({
 
             <p className="text-xs text-gray-600 text-center mt-2">
               {mode === 'copy'
-                ? `${transferCost(videoDuration ?? 0)} credits for ${(videoDuration ?? 0).toFixed(1)} s · credits come back if it fails`
+                ? `${transferCost(videoDuration ?? 0)} credits for ${(videoDuration ?? 0) < FEATURES.motion_transfer.minUnits ? `the minimum of ${FEATURES.motion_transfer.minUnits} s` : `${(videoDuration ?? 0).toFixed(1)} s`} · credits come back if it fails`
                 : motionEngineNote(engine)}
             </p>
           </div>

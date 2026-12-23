@@ -75,9 +75,10 @@ class CustomStyleService {
     for (;;) {
       const result = await window.electronAPI?.pollStyleTraining?.({ generationId: job }).catch(() => null);
       if (result?.success && result.status === 'succeeded' && result.loraUrl) {
-        const file = await window.electronAPI?.saveStyleFile?.({ loraUrl: result.loraUrl, name: style.loraName ?? style.id });
-        // The cloud loads the style from its address. The local copy is only a backup.
-        return this.finishTraining({ ...style, trainingStatus: 'complete', loraUrl: result.loraUrl, loraPath: file?.loraPath });
+        const done = await this.finishTraining({ ...style, trainingStatus: 'complete', loraUrl: result.loraUrl });
+        // The cloud loads the style from its address. The local copy is only a backup of over 200 MB, so nobody waits for it.
+        void this.keepCopy(done).catch((err) => console.warn('[styles] no local copy of the style:', err));
+        return done;
       }
       const gone = result && !result.success && (result.code === 'not_found' || result.code === 'bad_request');
       if (gone || (result?.success && (result.status === 'failed' || result.status === 'canceled')) || Date.now() - started > MAX_TRAINING_MS) {
@@ -87,6 +88,12 @@ class CustomStyleService {
       onMinute?.(Math.round((Date.now() - started) / 60_000));
       await new Promise((r) => setTimeout(r, POLL_MS));
     }
+  }
+
+  private async keepCopy(style: StyleProfile): Promise<void> {
+    const file = await window.electronAPI?.saveStyleFile?.({ loraUrl: style.loraUrl!, name: style.loraName ?? style.id });
+    const current = this.customStyles.find((s) => s.id === style.id);
+    if (file?.success && current) await this.saveCustomStyle({ ...current, loraPath: file.loraPath });
   }
 
   private async finishTraining(style: StyleProfile): Promise<StyleProfile> {

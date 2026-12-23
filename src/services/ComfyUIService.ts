@@ -8,6 +8,9 @@ import { CloudFeatureError, runCloudMedia, isCanceled } from './CloudService';
 import type { ProgressFn } from './CloudService';
 import { MAX_REFERENCES } from '../../supabase/functions/_shared/pricing';
 import { getComfyUIUrl } from '../config/services';
+import { keepOutside, markRegion } from './regionEdit';
+import { shotText } from './shotText';
+import type { OwnSettings } from './shotText';
 
 // In packaged Electron the renderer runs from file:// (null origin) and ComfyUI rejects
 // those requests with 403. The main process runs a transparent local HTTP proxy that
@@ -424,7 +427,9 @@ export class ComfyUIService {
     return local();
   }
 
+  /** `shot` is what the user wrote and set, for the cloud. `prompt` is the app's reading of it, for the local engine. */
   async generateImage(
+    shot: { description: string; own?: OwnSettings; notes?: string },
     prompt: StructuredPrompt,
     aspectRatio: AspectRatio,
     onProgress?: ProgressFn,
@@ -434,23 +439,39 @@ export class ComfyUIService {
   ): Promise<string> {
     const { width, height } = aspectRatio;
     const characters = characterIds.map((id) => characterLibraryService.get(id)).filter((c): c is NonNullable<typeof c> => !!c);
-    const descriptions = characters.map((c) => `${c.name}: ${c.description}`).join('; ');
-    const text = this.buildPositivePrompt(prompt, descriptions || null, style?.promptSuffix);
-    const references = characters
-      .map((c) => characterLibraryService.getBestAngleReference(c.id, shotAngle))
-      .filter((r): r is string => !!r)
+    const pictured = characters
+      .map((c) => ({ id: c.id, picture: characterLibraryService.getBestAngleReference(c.id, shotAngle) }))
+      .filter((r): r is { id: string; picture: string } => !!r.picture)
       .slice(0, MAX_REFERENCES);
+    const references = pictured.map((r) => r.picture);
 
-    // A trained style needs its own model, which cannot also take reference pictures.
-    // Characters are then described in words.
-    const withReferences = references.length > 0 && !style?.loraUrl;
-    const cost = creditCost(withReferences ? 'character_panel' : 'panel');
+    // A trained style needs its own model, which cannot also take reference pictures. The scene is then
+    // drawn in that style first, and the characters in it are redrawn from their pictures.
+    const withReferences = references.length > 0;
+    const twoSteps = withReferences && !!style?.loraUrl;
+    const describe = (firstImage: number) => characters.map((c) => {
+      const at = pictured.findIndex((r) => r.id === c.id);
+      return `${c.name}${firstImage && at >= 0 ? ` (image ${firstImage + at})` : ''}: ${c.description}`;
+    }).join('; ');
+    const styleWords = style?.promptSuffix ?? getStyleSuffix(prompt);
+    const text = shotText({ ...shot, characters: describe(withReferences && !twoSteps ? 1 : 0), style: styleWords });
+    const cost = (withReferences ? creditCost('character_panel') : 0) + (withReferences && !twoSteps ? 0 : creditCost('panel'));
 
     return this.cloudOrLocal(cost, async () => {
       onProgress?.(5, 'Drawing in the cloud…');
-      const image = withReferences
+      let image = withReferences && !twoSteps
         ? await runCloudMedia('cloud-character-panel', (api) => api.cloudCharacterPanel({ prompt: text, width, height, references }), onProgress)
         : await runCloudMedia('cloud-panel', (api) => api.cloudPanel({ prompt: text, width, height, loraUrl: style?.loraUrl, loraScale: style?.loraStrength }), onProgress);
+      if (twoSteps) {
+        const scene = image;
+        const who = shotText({ ...shot, characters: describe(2) });
+        try {
+          image = await runCloudMedia('cloud-character-panel', (api) => api.cloudCharacterPanel({ prompt: who, width, height, references, scene }), (_, message) => onProgress?.(95, `Matching the characters: ${message}`));
+        } catch (err) {
+          if (isCanceled(err)) throw err;
+          console.warn('[cloud] the characters could not be matched, keeping the first drawing:', err);
+        }
+      }
       telemetryService.track('panel_generated_cloud', { characters: withReferences });
       onProgress?.(100, 'Done');
       return image;
@@ -554,7 +575,7 @@ export class ComfyUIService {
   async generateCharacterReference(description: string, onProgress?: ProgressFn): Promise<string> {
     return this.cloudOrLocal(creditCost('panel'), async () => {
       onProgress?.(5, 'Drawing the portrait in the cloud…');
-      const prompt = `Character design reference: ${description}. Full body, facing the camera, plain white background, even flat lighting, clean storyboard linework, one person only`;
+      const prompt = `Full-body reference drawing of one film character: ${description}. A believable face and natural proportions that show the stated age, like a film concept artist's drawing, not anime or manga. Facing the camera, standing relaxed, plain white background, even flat lighting, clean ink linework, one person only`;
       return runCloudMedia('cloud-panel', (api) => api.cloudPanel({ prompt, width: 896, height: 1024 }), onProgress);
     }, async () => {
       if (!this.defaultCheckpoint) await this.getAvailableCheckpoints();
@@ -677,10 +698,10 @@ export class ComfyUIService {
     style?: StyleProfile
   ): Promise<string> {
     return this.cloudOrLocal(creditCost('inpaint'), async () => {
-      const prompt = style?.promptSuffix ? `${editDescription}, ${style.promptSuffix}` : editDescription;
-      const image = await runCloudMedia('cloud-inpaint', (api) => api.cloudInpaint({ imageData, maskData, prompt }), onProgress);
+      const markedData = await markRegion(imageData, maskData);
+      const edited = await runCloudMedia('cloud-inpaint', (api) => api.cloudInpaint({ imageData, markedData, prompt: editDescription }), onProgress);
       telemetryService.track('inpaint_cloud');
-      return image;
+      return keepOutside(imageData, edited, maskData);
     }, () => this.inpaintLocal(imageData, maskData, editDescription, onProgress, characterIds, style), onProgress);
   }
 

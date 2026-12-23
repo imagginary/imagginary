@@ -3,7 +3,7 @@ import { X, Loader2, CheckCircle, AlertCircle, Star, Zap, ExternalLink } from 'l
 import { License } from '../types';
 import { licenseService, creditCost, PLANS, ROLLOVER_MONTHS } from '../services/LicenseService';
 import type { TopupPack } from '../services/LicenseService';
-import { TOPUPS } from '../../supabase/functions/_shared/pricing';
+import { TOPUPS, VOICE_CLONING } from '../../supabase/functions/_shared/pricing';
 import { useCredits } from '../hooks/useCredits';
 import CreditUsageBar from './CreditUsageBar';
 
@@ -159,7 +159,7 @@ function CommunityView({ onLicenseChange, onClose }: { onLicenseChange: () => vo
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />Everything in Pro</li>
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />{n(PLANS.studio.monthlyCredits)} credits/month — that is {n(PLANS.studio.monthlyCredits)} panels or {clips('studio')} motion clips</li>
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />Shared Studio collaboration</li>
-            <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />Custom voice cloning</li>
+            {VOICE_CLONING && <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />Custom voice cloning</li>}
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />Broadcast resolution (1536×864)</li>
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />Train your own styles, {PLANS.studio.loraRuns} a month</li>
           </ul>
@@ -348,7 +348,7 @@ function ActivatedView({ license, onLicenseChange, onClose }: {
           <ul className="text-xs text-gray-400 space-y-1 mb-3">
             <li>· {n(PLANS.studio.monthlyCredits)} credits/month ({PLANS.studio.monthlyCredits / PLANS.pro.monthlyCredits}× more than Pro)</li>
             <li>· Shared Studio — real-time collaboration</li>
-            <li>· Custom voice cloning</li>
+            {VOICE_CLONING && <li>· Custom voice cloning</li>}
             <li>· Broadcast resolution (1536×864)</li>
             <li>· Train your own styles, {PLANS.studio.loraRuns} a month</li>
           </ul>

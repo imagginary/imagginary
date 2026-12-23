@@ -14,6 +14,7 @@ import { Character, Panel } from '../types';
 import { VoiceProfile, EdgeVoice, VoiceEngineStatus, voiceService } from '../services/VoiceService';
 import { lipSyncService, audioSeconds, fileUrl } from '../services/LipSyncService';
 import { licenseService, creditCost } from '../services/LicenseService';
+import { VOICE_CLONING } from '../../supabase/functions/_shared/pricing';
 import { isCanceled } from '../services/CloudService';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -542,7 +543,7 @@ export default function VoiceStudio({
           <p className="text-base font-semibold text-gray-100 mb-2">Voice Studio — Pro Feature</p>
           <p className="text-sm text-gray-500 mb-6">
             Give your characters a voice, with lip sync and 300+ voices in many languages.
-            Voice cloning is part of Studio.
+            {VOICE_CLONING && 'Voice cloning is part of Studio.'}
           </p>
           <button onClick={onUpgrade} className="px-5 py-2.5 bg-imagginary-500 hover:bg-imagginary-400 text-black text-sm font-semibold rounded-lg transition-colors">
             Upgrade to Pro — $19/month
@@ -554,6 +555,8 @@ export default function VoiceStudio({
 
   const featured = voices.filter((v) => !v.isCustom);
   const isCloned = !!activeVoiceProfile?.isCustom;
+  // Voices made earlier with the user's own ElevenLabs key keep working.
+  const ownVoices = voices.filter((v) => v.isCustom && (VOICE_CLONING || v.provider === 'elevenlabs'));
 
   // ── Main UI ──────────────────────────────────────────────────────────────────
 
@@ -786,10 +789,10 @@ export default function VoiceStudio({
               )}
 
               {/* ── Studio: Cloned Voices list ───────────────────────────────── */}
-              {isStudio && voices.filter(v => v.isCustom).length > 0 && (
+              {isStudio && ownVoices.length > 0 && (
                 <div className="space-y-1">
                   <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Your Cloned Voices</p>
-                  {voices.filter(v => v.isCustom).map(voice => (
+                  {ownVoices.map(voice => (
                     <div
                       key={voice.id}
                       className={`flex items-center justify-between px-3 py-2 rounded-lg cursor-pointer transition-colors ${
@@ -816,7 +819,7 @@ export default function VoiceStudio({
               )}
 
               {/* ── Studio: Voice cloning ────────────────────────────────────── */}
-              {isStudio && (
+              {VOICE_CLONING && isStudio && (
                 <div className="rounded-lg border border-gray-800 bg-gray-900/50 p-4 space-y-3">
                   <div className="flex items-center gap-2">
                     <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Clone a New Voice</p>

@@ -29,6 +29,8 @@ import { settingsService } from './services/SettingsService';
 import { ollamaService } from './services/OllamaService';
 import { comfyUIService } from './services/ComfyUIService';
 import type { MotionEngine } from './services/ComfyUIService';
+import { keptSettings, ownSettings } from './services/shotText';
+import type { OwnSettings } from './services/shotText';
 import { characterLibraryService } from './services/CharacterLibraryService';
 import { animaticExporter } from './services/AnimaticExporter';
 import { productionExporter } from './services/ProductionExporter';
@@ -475,34 +477,29 @@ export default function App() {
       // Prefer explicit panelOverride so callers that create a panel and immediately call
       // generate() don't read stale React state before setProject() has committed.
       const panel = panelOverride ?? project.panels.find((p) => p.id === panelId);
+      // Re-parse only when shot description has changed or no structured prompt exists yet.
+      const needsReparse = !panel?.structuredPrompt || panel.shotDescription !== description;
       // Values that the last reading filled in belong to the old description. Only the user's
       // own choices carry over to a new one.
-      const lastReading = panel && panel.shotDescription !== description ? panel.structuredPrompt : null;
-      const chosen = (key: 'shotType' | 'angle' | 'mood') =>
-        overrideConstraints?.[key] || (panel?.[key] && panel[key] !== lastReading?.[key] ? panel[key] : '');
-      const resolvedShotType = chosen('shotType');
-      const resolvedAngle    = chosen('angle');
-      const resolvedMood     = chosen('mood');
+      const previous = ownSettings(panel);
+      const own: OwnSettings = { ...(needsReparse ? keptSettings(previous) : previous), ...keptSettings(overrideConstraints ?? {}) };
       const constraints = [
-        resolvedShotType ? `Shot type: ${resolvedShotType}`    : '',
-        resolvedAngle    ? `Camera angle: ${resolvedAngle}`    : '',
-        resolvedMood     ? `Mood: ${resolvedMood}`             : '',
+        own.shotType ? `Shot type: ${own.shotType}` : '',
+        own.angle    ? `Camera angle: ${own.angle}` : '',
+        own.mood     ? `Mood: ${own.mood}`          : '',
       ].filter(Boolean).join('. ');
       const fullDescription = constraints ? `${constraints}. ${description}` : description;
 
-      // Re-parse only when shot description has changed or no structured prompt exists yet.
-      // Preserves any manual edits to structuredPrompt fields when regenerating unchanged shots.
-      const needsReparse = !panel?.structuredPrompt || panel.shotDescription !== description;
-      const structuredPrompt: StructuredPrompt = needsReparse
-        ? await ollamaService.parseShot(fullDescription)
-        : panel!.structuredPrompt!;
+      // The user's own settings always win over the reading, also when they changed them later.
+      const structuredPrompt: StructuredPrompt = {
+        ...(needsReparse ? await ollamaService.parseShot(fullDescription) : panel!.structuredPrompt!),
+        ...own,
+      };
       if (stops.current !== run) return;
 
-      // Always overwrite additionalDetails with the full raw prompt after a fresh parse
-      // so specific details are never lost even if parsing is imperfect.
-      // Skipped when reusing an existing structuredPrompt (needsReparse === false),
-      // which preserves any manual edits the user made to additionalDetails.
-      if (needsReparse) {
+      // additionalDetails carries the full raw prompt, so details are never lost even if parsing
+      // is imperfect. The user's own edit of it is kept, also in projects from older versions.
+      if (!own.additionalDetails && (needsReparse || panel?.ownSettings)) {
         structuredPrompt.additionalDetails = fullDescription;
       }
 
@@ -510,9 +507,10 @@ export default function App() {
       updatePanel(panelId, {
         shotDescription: description,
         structuredPrompt,
-        shotType: resolvedShotType || structuredPrompt.shotType,
-        angle:    resolvedAngle    || structuredPrompt.angle,
-        mood:     resolvedMood     || structuredPrompt.mood,
+        ownSettings: own,
+        shotType: structuredPrompt.shotType,
+        angle:    structuredPrompt.angle,
+        mood:     structuredPrompt.mood,
       });
 
       setProgress({ panelId, status: 'generating', progress: 15, message: 'Starting…' });
@@ -549,12 +547,13 @@ export default function App() {
         : structuredPrompt;
 
       const imageData = await comfyUIService.generateImage(
+        { description, own, notes: notesText },
         promptWithNotes,
         effectiveAspectRatio,
         (prog, msg) => { if (stops.current === run) setProgress({ panelId, status: 'generating', progress: 15 + (prog * 0.85), message: msg }); },
         characterIds,
         project.style,
-        resolvedAngle || structuredPrompt.angle
+        structuredPrompt.angle
       );
 
       let savedPath: string | null = null;
@@ -671,7 +670,15 @@ export default function App() {
     if (!panel?.structuredPrompt) return;
     updatePanel(panelId, {
       structuredPrompt: { ...panel.structuredPrompt, ...updates },
+      ownSettings: { ...ownSettings(panel), ...updates },
     });
+  }
+
+  /** Changes from the sidebar. A shot setting is also recorded as the user's own choice. */
+  function handleUpdatePanel(updates: Partial<Panel>) {
+    if (!activePanelId) return;
+    const settings = keptSettings(updates as OwnSettings);
+    updatePanel(activePanelId, Object.keys(settings).length ? { ...updates, ownSettings: { ...ownSettings(activePanel), ...settings } } : updates);
   }
 
   // ── Project persistence ──────────────────────────────────────────────────────
@@ -978,6 +985,11 @@ export default function App() {
     const newPanels: Panel[] = shots.map((shot, i) => ({
       ...createEmptyPanel(baseOrder + i),
       shotDescription: shot.shotDescription,
+      // The script reading already has everything about this shot, so it is not read a second time.
+      structuredPrompt: shot.edited ? null : {
+        subject: shot.subject, background: shot.background, mood: shot.mood, lighting: shot.lighting, angle: shot.angle,
+        shotType: shot.shotType, timeOfDay: shot.timeOfDay, additionalDetails: shot.shotDescription,
+      },
       characters: shot.assignedCharacterIds,
     }));
 
@@ -1143,6 +1155,12 @@ export default function App() {
         imageData: panel.generatedImageData,
         description: params.description,
         poseTemplateIds: params.poseTemplateIds,
+        scene: panel.structuredPrompt
+          ? comfyUIService.buildPositivePrompt(
+              panel.structuredPrompt,
+              panel.characters.map((id) => project.characters.find((c) => c.id === id)?.description).filter(Boolean).join(', ') || null,
+              project.style?.promptSuffix)
+          : panel.shotDescription,
         onProgress: (pct, msg) =>
           setProgress({ panelId: activePanelId, status: 'animating', progress: pct, message: msg }),
       });
@@ -1643,14 +1661,14 @@ export default function App() {
             panel={activePanel}
             characters={project.characters}
             projectAspectRatioId={project.aspectRatioId}
-            onUpdatePanel={(updates) => activePanelId && updatePanel(activePanelId, updates)}
+            ownStyle={!!project.style?.loraUrl}
+            onUpdatePanel={handleUpdatePanel}
             onUpdateStructuredPrompt={handleUpdateStructuredPrompt}
             onGenerate={handleRegenerate}
             onRegenerate={handleRegenerate}
             onExportPanel={handleExportPanel}
             onExportPanelWithVoice={activePanel?.voicePath && activePanel?.generatedImagePath ? handleExportPanelWithVoice : undefined}
             isGenerating={activePanelId ? isPanelGenerating(activePanelId) : false}
-            activeStyleProfile={project.style}
           />
         </div>
       </div>

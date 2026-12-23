@@ -1,4 +1,4 @@
-import { CloudError } from './errors.ts';
+import { CloudError, refused } from './errors.ts';
 
 export interface FalJob { status_url: string; response_url: string; cancel_url: string | null }
 
@@ -30,6 +30,11 @@ function describe(body: string): string {
   return body.slice(0, 200) || 'no details';
 }
 
+/** Fal describes a failed job as {"detail": [{"type": "…"}]}. A failing gateway sends something else. */
+function isJobError(body: string): boolean {
+  try { return Array.isArray(JSON.parse(body).detail) && JSON.parse(body).detail.some((x: any) => typeof x?.type === 'string'); } catch { return false; }
+}
+
 export function falClient(apiKey: string, fetchFn: typeof fetch) {
   const auth = { Authorization: `Key ${apiKey}` };
   return {
@@ -40,7 +45,7 @@ export function falClient(apiKey: string, fetchFn: typeof fetch) {
         headers: { ...auth, 'Content-Type': 'application/json', 'X-Fal-Object-Lifecycle': JSON.stringify({ expiration_duration_seconds: 86400 }) },
         body: JSON.stringify({ content_type: contentType, file_name: fileName }),
       });
-      if (!r.ok) throw new CloudError('provider', `Upload could not be started (${r.status})`, 502);
+      if (!r.ok) throw refused('The upload service', r.status, describe(await r.text()));
       return await r.json();
     },
 
@@ -55,7 +60,7 @@ export function falClient(apiKey: string, fetchFn: typeof fetch) {
         body: JSON.stringify(input),
       });
       const text = await r.text();
-      if (!r.ok) throw new CloudError('provider', `The image and video service refused the request (${r.status}): ${describe(text)}`, 502);
+      if (!r.ok) throw refused('The image and video service', r.status, describe(text));
       const j = JSON.parse(text);
       if (!j.status_url || !j.response_url) throw new CloudError('provider', 'The image and video service sent an incomplete reply', 502);
       return { status_url: j.status_url, response_url: j.response_url, cancel_url: j.cancel_url ?? null };
@@ -74,8 +79,12 @@ export function falClient(apiKey: string, fetchFn: typeof fetch) {
 
       const out = await fetchFn(job.response_url, { headers: auth });
       const text = await out.text();
-      if (out.status >= 500 || out.status === 429) throw new CloudError('provider_busy', `Result check failed (${out.status})`, 503);
-      if (!out.ok) return { state: 'failed', error: describe(text) };
+      if (out.status >= 500 || out.status === 429) {
+        // A finished job can fail for good with a 5xx, and then every new check gives the same answer.
+        if (isJobError(text)) return { state: 'failed', error: 'The image and video service had a problem with this one. Please try again.' };
+        throw new CloudError('provider_busy', `Result check failed (${out.status})`, 503);
+      }
+      if (!out.ok) return { state: 'failed', error: [401, 402, 403].includes(out.status) ? refused('The image and video service', out.status, describe(text)).message : describe(text) };
       return { state: 'done', output: JSON.parse(text) };
     },
 

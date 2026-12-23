@@ -70,14 +70,16 @@ export function registerCloudHandlers({
     base64: asPng(await cloud.run('panel', { prompt, width, height, lora_url: loraUrl, lora_scale: loraScale }, { ...image, signal, onProgress: progress })),
   }));
 
-  handle('cloud-character-panel', async ({ prompt, width, height, references }, { progress, signal }) => {
-    const reference_urls = await Promise.all((references ?? []).map((r, i) => uploadImage(r, `character-${i + 1}.png`)));
-    return { base64: asPng(await cloud.run('character_panel', { prompt, width, height, reference_urls }, { ...image, signal, onProgress: progress })) };
+  handle('cloud-character-panel', async ({ prompt, width, height, references, scene }, { progress, signal }) => {
+    const [scene_url, ...reference_urls] = await Promise.all([
+      scene ? uploadImage(scene, 'scene.png') : undefined, ...(references ?? []).map((r, i) => uploadImage(r, `character-${i + 1}.png`)),
+    ]);
+    return { base64: asPng(await cloud.run('character_panel', { prompt, width, height, reference_urls, scene_url }, { ...image, signal, onProgress: progress })) };
   });
 
-  handle('cloud-inpaint', async ({ imageData, maskData, prompt }, { progress, signal }) => {
-    const [image_url, mask_url] = await Promise.all([uploadImage(imageData, 'panel.png'), uploadImage(maskData, 'mask.png')]);
-    return { base64: asPng(await cloud.run('inpaint', { prompt, image_url, mask_url }, { ...image, signal, onProgress: progress })) };
+  handle('cloud-inpaint', async ({ imageData, markedData, prompt }, { progress, signal }) => {
+    const [image_url, marked_url] = await Promise.all([uploadImage(imageData, 'panel.png'), uploadImage(markedData, 'marked.png')]);
+    return { base64: asPng(await cloud.run('inpaint', { prompt, image_url, marked_url }, { ...image, signal, onProgress: progress })) };
   });
 
   handle('cloud-pose', async ({ imageData, poseImageData, prompt }, { progress, signal }) => {
@@ -99,12 +101,15 @@ export function registerCloudHandlers({
     const source = assertSafePath(videoPath);
     progress(2, 'Preparing your video…');
     return withTemp(async (dir) => {
-      // One format and size for every input; the limit is checked again on the server.
+      // One format and size for every input: 3 to 10 seconds (a shorter one holds its last frame) and at
+      // least 360 pixels on each side. The length is checked again on the server.
       const clip = path.join(dir, 'motion.mp4');
-      await run(resolveFfmpegBin(), ['-y', '-i', source, '-t', '10', '-an', '-vf', "scale='min(1280,iw)':-2,fps=24", '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clip]);
+      const seconds = Number(await run(resolveFfprobePath(), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', source])) || 10;
+      const frame = "scale='min(1280,iw)':-2,scale='if(lt(min(iw,ih),360),360*iw/min(iw,ih),iw)':-2,fps=24,tpad=stop_mode=clone:stop_duration=3";
+      await run(resolveFfmpegBin(), ['-y', '-i', source, '-t', String(Math.min(10, Math.max(3, seconds))), '-an', '-vf', frame, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clip]);
       progress(5, 'Uploading…');
       const [image_url, video_url] = await Promise.all([uploadImage(imageData, 'panel.png'), cloud.upload(fs.readFileSync(clip), 'video/mp4', 'motion.mp4')]);
-      return { base64: asMp4(await cloud.run('motion_transfer', { image_url, video_url, prompt }, { signal, onProgress: progress, expectedMs: 150_000 })) };
+      return { base64: asMp4(await cloud.run('motion_transfer', { image_url, video_url, prompt }, { signal, onProgress: progress, expectedMs: 200_000 })) };
     });
   });
 

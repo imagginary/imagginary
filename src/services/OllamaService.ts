@@ -3,7 +3,8 @@ import FILM_DICTIONARY, { lookupFilmTerm } from '../data/FilmLanguageDictionary'
 import { getOllamaUrl } from '../config/services';
 import { settingsService } from './SettingsService';
 import { licenseService } from './LicenseService';
-import { runCloud } from './CloudService';
+import { CloudFeatureError, runCloud } from './CloudService';
+import { clockTimes } from './shotText';
 
 const FALLBACK_MODELS = ['qwen2.5:7b', 'qwen2.5:3b', 'qwen2.5:1.5b', 'llama3.2:3b', 'llama3.1:8b', 'mistral:7b', 'phi3:mini'];
 
@@ -15,8 +16,9 @@ const TEMP_BALANCED   = 0.3;  // Balanced — creative but consistent (shot and 
 
 const RULE_TIME_OF_DAY = `CRITICAL RULE — TIME OF DAY:
 Before doing anything else, scan the input for a Fountain scene heading (a line starting with INT. or EXT.).
-If found, extract the time token at the end of the heading (NIGHT, DAY, DAWN, DUSK, MORNING, EVENING, MIDDAY, AFTERNOON, CONTINUOUS, LATER).
+If found, extract the time token at the end of the heading (NIGHT, DAY, DAWN, DUSK, MORNING, EVENING, MIDDAY, AFTERNOON).
 Use that token directly as timeOfDay — do NOT override it with mood, lighting, atmosphere, or context.
+CONTINUOUS, LATER, MOMENTS LATER and SAME are not times of day: use the time of the scene before instead (after a DAWN scene, CONTINUOUS is dawn).
 If no scene heading exists, then infer timeOfDay from context.
 Examples:
   "INT. DETECTIVE'S OFFICE — NIGHT" → timeOfDay: "night"
@@ -235,19 +237,19 @@ export class OllamaService {
     return this.chat(system, user, { temperature: TEMP_BALANCED, timeoutMs });
   }
 
-  /** Pro and Studio: reads text in the cloud. Returns null when that fails, so Ollama can take over. */
-  private async cloudParse(kind: 'shot' | 'screenplay', systemPrompt: string, text: string): Promise<string | null> {
-    if (!licenseService.isPro()) return null;
+  /** Pro and Studio: reads text in the cloud. Without `content`, Ollama takes over. */
+  private async cloudParse(kind: 'shot' | 'screenplay', systemPrompt: string, text: string): Promise<{ content?: string; error?: unknown }> {
+    if (!licenseService.isPro()) return {};
     try {
-      return (await runCloud('cloud-parse', (api) => api.cloudParse({ kind, systemPrompt, text }))).content ?? null;
+      return { content: (await runCloud('cloud-parse', (api) => api.cloudParse({ kind, systemPrompt, text }))).content };
     } catch (err) {
       console.warn('[script] cloud reading failed, using Ollama:', err);
-      return null;
+      return { error: err };
     }
   }
 
   async parseShot(description: string): Promise<StructuredPrompt> {
-    const cloud = await this.cloudParse('shot', SYSTEM_PROMPT, description);
+    const { content: cloud } = await this.cloudParse('shot', SYSTEM_PROMPT, description);
     if (cloud) return this.parseJSON(cloud, description);
 
     const userPrompt =
@@ -289,11 +291,12 @@ Analyse the script and identify the appropriate number of shots to fully visuali
 Use your judgement — a short scene needs 3-4 shots, a complex multi-beat scene may need up to 12.
 Never pad with unnecessary shots. Never truncate a scene that needs more coverage.
 
-Return a JSON object with one key, "shots", holding the shots in story order:
-{ "shots": [
+Return a JSON object with two keys: "characters", saying once how each person looks, and "shots", holding the shots in story order:
+{ "characters": { "name": "age, build, hair, clothes and marks, only as far as the script says so" },
+  "shots": [
   {
     "order": 1,
-    "shotDescription": "complete natural language shot description for storyboard generation",
+    "shotDescription": "one to three sentences that an artist can draw without reading the script — see rule below",
     "shotType": "one of: ${shotTypes}",
     "subject": "who is in the shot and what they are doing",
     "background": "setting and environment",
@@ -305,6 +308,11 @@ Return a JSON object with one key, "shots", holding the shots in story order:
   }
 ] }
 
+RULE — SHOT DESCRIPTION:
+The artist sees only this text, one shot at a time. So every description says again: the shot type and angle, who is in the picture and what they are doing at this moment, the place, the light and the time of day.
+Name characters by their name. If the script says how a character looks (age, build, hair, clothes, marks), repeat that in every shot they are in.
+Describe one single moment, and only what can be seen. No dialogue, sounds, thoughts or camera moves.
+
 ${RULE_TIME_OF_DAY}
 
 ${RULE_CHARACTER_COUNT}
@@ -312,19 +320,26 @@ ${RULE_CHARACTER_COUNT}
 ${RULE_MOOD_GENRE}
 
 Accept any format: standard screenplay (INT./EXT.), Fountain, or plain prose story description.
+
+LANGUAGE: write "shotDescription", "subject", "background" and how the characters look in the language the script itself is written in. A script in Spanish gets Spanish descriptions, a script in Hindi gets Hindi ones. The other values stay in English, exactly as listed.
 Return only the JSON object. No explanation, no markdown, no preamble.`;
   }
 
   async parseScreenplay(scriptText: string): Promise<ScriptShot[]> {
     const systemPrompt = this.buildScreenplaySystemPrompt();
-    const cloud = await this.cloudParse('screenplay', systemPrompt, scriptText);
+    const { content: cloud, error: cloudError } = await this.cloudParse('screenplay', systemPrompt, scriptText);
     const cloudShots = cloud ? this.parseScreenplayJSON(cloud, scriptText) : null;
     if (cloudShots) return cloudShots;
+    // A small local model reads even less at once, so it would only return part of the story.
+    if (cloudError instanceof CloudFeatureError && cloudError.code === 'too_long') throw cloudError;
 
     try {
       const content = await this.chat(systemPrompt, scriptText, { temperature: TEMP_BALANCED, timeoutMs: 180_000, json: true });
       return this.parseScreenplayJSON(content, scriptText) ?? this.screenplayFallback(scriptText);
     } catch (error) {
+      // Without Ollama, say what went wrong in the cloud, not that Ollama could not be reached.
+      if (cloudError) throw cloudError;
+      if (cloud) throw new Error('No shots were found in this text. Please check it and try again.');
       if (error instanceof Error && error.name === 'TimeoutError') {
         throw new Error('Screenplay parsing timed out. Please try again with a shorter script.');
       }
@@ -336,16 +351,20 @@ Return only the JSON object. No explanation, no markdown, no preamble.`;
   private parseScreenplayJSON(content: string, scriptText: string): ScriptShot[] | null {
     const parsed = extractJSON(content);
     // Asked for {"shots": […]}, but small models also send a bare list, another key or one shot.
+    const reply = (parsed && !Array.isArray(parsed) ? parsed : {}) as { shots?: unknown; characters?: unknown };
+    const looks = (reply.characters && typeof reply.characters === 'object' && !Array.isArray(reply.characters) ? reply.characters : {}) as Record<string, string>;
     const list = Array.isArray(parsed)
       ? parsed
+      : Array.isArray(reply.shots) ? reply.shots
       : Object.values((parsed ?? {}) as Record<string, unknown>).find((v) => Array.isArray(v) && v.some((x) => x && typeof x === 'object'))
         ?? ((parsed as Partial<ScriptShot> | null)?.shotDescription ? [parsed] : []);
     const shots = (list as Partial<ScriptShot>[]).filter((x) => x && typeof x === 'object');
     if (shots.length === 0) return null;
+    const times = clockTimes(shots.map((shot) => shot.timeOfDay));
     return shots.map((shot, i) => ({
       order:               i + 1,
       shotDescription:     shot.shotDescription || shot.subject || scriptText.slice(0, 200),
-      timeOfDay:           shot.timeOfDay || 'day',
+      timeOfDay:           times[i],
       shotType:            shot.shotType || 'medium shot',
       subject:             shot.subject || 'scene',
       background:          shot.background || 'environment',
@@ -354,6 +373,7 @@ Return only the JSON object. No explanation, no markdown, no preamble.`;
       angle:               shot.angle || 'eye level',
       characterNames:      Array.isArray(shot.characterNames) ? shot.characterNames.filter((n) => typeof n === 'string') : [],
       assignedCharacterIds: [],
+      looks,
     }));
   }
 

@@ -72,7 +72,7 @@ export function createCloudClient({ url, anonKey, getLicenseKey, onBalance = () 
         if (!RETRYABLE.has(e.code)) throw e;
       }
       if (s?.status === 'succeeded') return s.result;
-      if (s?.status === 'failed') throw new CloudError('failed', `${s.error ?? 'The generation failed'}. Your credits were returned.`);
+      if (s?.status === 'failed') throw new CloudError('failed', `${String(s.error || 'The generation failed').replace(/[.\s]+$/, '')}. Your credits were returned.`);
       if (s?.status === 'canceled') throw new CloudError('canceled', 'Canceled');
       if (Date.now() - started > timeoutMs) {
         await call('cancel', { generation_id: generationId }).catch(() => {});

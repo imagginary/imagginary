@@ -26,6 +26,8 @@ export interface PoseGenerationParams {
   description: string;
   /** Selected pose template IDs (in order). */
   poseTemplateIds: string[];
+  /** What the panel shows. The local engine redraws most of the picture, so it needs to be told. */
+  scene?: string;
   onProgress?: ProgressFn;
 }
 
@@ -169,7 +171,8 @@ export function renderPoseToDataURL(
 
 // The pose library uses the 17 COCO joints. The ControlNet was trained on OpenPose's own
 // 18-joint drawing, which adds a neck and uses a fixed colour for every limb and joint.
-const OPENPOSE_FROM_COCO = [0, -1, 6, 8, 10, 5, 7, 9, 12, 14, 16, 11, 13, 15, 2, 1, 4, 3];
+// OpenPose counts from the character's own right, which is the left side of the picture.
+const OPENPOSE_FROM_COCO = [0, -1, 5, 7, 9, 6, 8, 10, 11, 13, 15, 12, 14, 16, 1, 2, 3, 4];
 const OPENPOSE_LIMBS: [number, number][] = [
   [1, 2], [1, 5], [2, 3], [3, 4], [5, 6], [6, 7], [1, 8], [8, 9], [9, 10],
   [1, 11], [11, 12], [12, 13], [1, 0], [0, 14], [14, 16], [0, 15], [15, 17],
@@ -226,6 +229,11 @@ export function renderPoseToOpenposePNG(keyframe: PoseKeyframe, width: number, h
   return canvas.toDataURL('image/png');
 }
 
+/** The word "storyboard" stays out: it makes these models draw a page with several small pictures. */
+export function localPosePrompt(pose: string, scene?: string): string {
+  return [`(${pose}:1.4)`, scene || 'film still, dramatic light'].join(', ').replace(/\bstoryboard( panel| sketch)?\b/gi, 'drawing');
+}
+
 /** ComfyUI workflow: redraw the panel, guided by the skeleton. Core nodes only. */
 export function buildPoseControlNetWorkflow(params: {
   panelImage: string; // names of images already uploaded to ComfyUI
@@ -239,7 +247,7 @@ export function buildPoseControlNetWorkflow(params: {
     '1':  { class_type: 'LoadImage',              inputs: { image: panelImage } },
     '2':  { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: checkpoint } },
     '3':  { class_type: 'CLIPTextEncode',         inputs: { text: prompt, clip: ['2', 1] } },
-    '4':  { class_type: 'CLIPTextEncode',         inputs: { text: 'blurry, bad anatomy, extra limbs, watermark, text, worst quality, low quality', clip: ['2', 1] } },
+    '4':  { class_type: 'CLIPTextEncode',         inputs: { text: 'blurry, bad anatomy, extra limbs, multiple panels, picture frame, watermark, text, worst quality, low quality', clip: ['2', 1] } },
     '5':  { class_type: 'VAEEncode',              inputs: { pixels: ['1', 0], vae: ['2', 2] } },
     '6':  { class_type: 'LoadImage',              inputs: { image: poseImage } },
     '7':  { class_type: 'ControlNetLoader',       inputs: { control_net_name: 'control_v11p_sd15_openpose.pth' } },
@@ -263,7 +271,7 @@ function imageSize(dataUrl: string): Promise<{ width: number; height: number }> 
 
 class PoseEngineService {
   /** Redraws the panel with its character in the chosen pose. */
-  async generatePoseAnimation({ imageData, description, poseTemplateIds, onProgress }: PoseGenerationParams): Promise<PoseGenerationResult> {
+  async generatePoseAnimation({ imageData, description, poseTemplateIds, scene, onProgress }: PoseGenerationParams): Promise<PoseGenerationResult> {
     const templates = poseTemplateIds.length > 0
       ? poseTemplateIds.map((id) => POSE_VOCABULARY.find((p) => p.id === id)).filter((t): t is PoseTemplate => !!t)
       : matchPoseTemplates(description);
@@ -278,7 +286,7 @@ class PoseEngineService {
     if (licenseService.hasCredits(creditCost('pose'))) {
       return { imageData: await runCloudMedia('cloud-pose', (api) => api.cloudPose({ imageData, poseImageData, prompt }), onProgress) };
     }
-    return { imageData: await this.generateLocal(imageData, poseImageData, prompt, onProgress) };
+    return { imageData: await this.generateLocal(imageData, poseImageData, localPosePrompt(prompt, scene), onProgress) };
   }
 
   private async generateLocal(imageData: string, poseImageData: string, prompt: string, onProgress?: ProgressFn): Promise<string> {
@@ -293,7 +301,7 @@ class PoseEngineService {
       comfyUIService.uploadImageToComfyUI(imageData, `imagginary_pose_src_${stamp}.png`),
       comfyUIService.uploadImageToComfyUI(poseImageData, `imagginary_pose_map_${stamp}.png`),
     ]);
-    const workflow = buildPoseControlNetWorkflow({ panelImage, poseImage, checkpoint, prompt: `${prompt}, cinematic storyboard, film style` });
+    const workflow = buildPoseControlNetWorkflow({ panelImage, poseImage, checkpoint, prompt });
     return comfyUIService.runImageWorkflow(workflow, onProgress);
   }
 

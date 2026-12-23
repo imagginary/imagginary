@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { X, ScrollText, ChevronLeft, Loader2, AlertCircle } from 'lucide-react';
 import { ScriptShot, Character } from '../types';
 import { ollamaService } from '../services/OllamaService';
+import { addLooks, matchCharacters } from '../services/scriptCharacters';
 import ScriptShotCard from './ScriptShotCard';
 
 type ReaderState = 'input' | 'parsing' | 'preview' | 'generating';
@@ -59,29 +60,23 @@ export default function ScriptReader({
     setReaderState('parsing');
 
     try {
-      // Run parse and character extraction in parallel
-      const [parsedShots, extractedNames] = await Promise.all([
-        ollamaService.parseScreenplay(scriptText),
-        ollamaService.extractCharacterNames(scriptText),
-      ]);
+      const parsedShots = await ollamaService.parseScreenplay(scriptText);
+      // Small local models often leave the names out, so then they are looked up separately.
+      const extractedNames = parsedShots.some((s) => s.characterNames.length > 0) ? [] : await ollamaService.extractCharacterNames(scriptText);
 
-      // Merge extracted names into per-shot characterNames (deduplicated)
-      const allNames = new Set(extractedNames.map((n) => n.toLowerCase()));
-
-      // Match character names against project characters case-insensitively
       const withAssigned: ScriptShot[] = parsedShots.map((shot) => {
         // Combine per-shot names with any from the global extraction that match this shot's text
         const shotText = shot.shotDescription.toLowerCase();
         const mergedNames = [...new Set([
           ...shot.characterNames,
-          ...extractedNames.filter((n) => allNames.has(n.toLowerCase()) && shotText.includes(n.toLowerCase())),
+          ...extractedNames.filter((n) => shotText.includes(n.toLowerCase())),
         ])];
 
-        const assignedCharacterIds = characters
-          .filter((c) => mergedNames.some((n) => n.toLowerCase() === c.name.toLowerCase()))
-          .map((c) => c.id);
+        const assignedCharacterIds = matchCharacters(mergedNames, characters).map((c) => c.id);
 
-        return { ...shot, characterNames: mergedNames, assignedCharacterIds };
+        // The project's own characters bring their own looks and picture.
+        const strangers = mergedNames.filter((n) => matchCharacters([n], characters).length === 0);
+        return { ...shot, shotDescription: addLooks(shot, strangers, shot.looks ?? {}), characterNames: mergedNames, assignedCharacterIds };
       });
 
       setShots(withAssigned);
@@ -226,7 +221,7 @@ export default function ScriptReader({
           {readerState === 'parsing' && (
             <div className="flex items-center gap-3 mt-4 px-1">
               <Loader2 className="w-4 h-4 text-imagginary-400 animate-spin shrink-0" />
-              <span className="text-sm text-gray-400">Analysing script with Ollama…</span>
+              <span className="text-sm text-gray-400">Reading your script…</span>
             </div>
           )}
 

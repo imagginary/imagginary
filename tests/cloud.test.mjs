@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { backend, ENV } from './helpers/backend.mjs';
 import { wav } from './helpers/media.mjs';
 import { creditCost, FEATURES, PLANS, STYLE_PANEL_MODEL, TOPUPS } from '../supabase/functions/_shared/pricing.ts';
-import { cleanPrompt } from '../supabase/functions/_shared/cloud.ts';
+import { cleanPrompt, withoutSheetWords } from '../supabase/functions/_shared/cloud.ts';
 import { legacyBalance, legacySubmit } from '../supabase/functions/_shared/legacy.ts';
 
 const DAY = 86_400_000;
@@ -23,7 +24,7 @@ const withMedia = (seconds) => {
 const PARAMS = {
   panel: { prompt: 'a cat', width: 768, height: 432 },
   character_panel: { prompt: 'a cat', width: 768, height: 432, reference_urls: [IMG, IMG] },
-  inpaint: { prompt: 'a hat', image_url: IMG, mask_url: IMG },
+  inpaint: { prompt: 'a hat', image_url: IMG, marked_url: IMG },
   pose: { prompt: '', image_url: IMG, pose_url: IMG },
   motion: { prompt: 'walks', image_url: IMG },
   motion_premium: { prompt: 'walks', image_url: IMG },
@@ -31,7 +32,7 @@ const PARAMS = {
   lipsync: { image_url: IMG, audio_url: LINE },
   lora: { data_url: 'https://v3.fal.media/files/a/training.zip', trigger_word: 'MYSTYLE_AB12' },
 };
-const COST = { panel: 1, character_panel: 1, inpaint: 2, pose: 2, motion: 23, motion_premium: 40, motion_transfer: 24, lipsync: 24, lora: 250 };
+const COST = { panel: 1, character_panel: 1, inpaint: 2, pose: 2, motion: 23, motion_premium: 40, motion_transfer: 28, lipsync: 24, lora: 250 };
 
 test('every feature sends a request its provider accepts, and charges the advertised price', async () => {
   assert.deepEqual([...Object.keys(PARAMS), 'voice'].sort(), Object.keys(FEATURES).sort());
@@ -54,6 +55,46 @@ test('a panel in a trained style uses the style model', async () => {
   assert.equal(job.model, STYLE_PANEL_MODEL);
   assert.deepEqual(job.input.image_size, { width: 1280, height: 720 }); // this model is billed per megapixel
   assert.equal(job.input.loras[0].scale, 2);
+});
+
+test('a picture is one clean scene, not a storyboard sheet with captions', async () => {
+  const styles = readFileSync(new URL('../src/data/StyleVault.ts', import.meta.url), 'utf8');
+  const suffixes = [...styles.matchAll(/promptSuffix:\s*'([^']+)'/g)].map((m) => m[1]);
+  assert.equal(suffixes.length, 8);
+  for (const style of suffixes) {
+    const words = 'A storyboard artist pins a panel to the wall, at night';
+    // The new app ends the user's words with a sentence; versions up to 1.0.97 send one comma list.
+    for (const prompt of [`${words}. Style: ${style}.`, `(${words}:1.4), ${style}`]) {
+      const b = backend();
+      for (const feature of ['panel', 'character_panel']) await b.call('submit', 'PRO', { feature, params: { ...PARAMS[feature], prompt } });
+      for (const { input } of b.provider.jobs.values()) {
+        assert.ok(input.prompt.includes(words), input.prompt); // the user's own words stay as they are
+        assert.doesNotMatch(input.prompt.replace(words, ''), /storyboard|graphic novel panel|sequential art/i);
+        assert.match(input.prompt, /Do not add captions/);
+        assert.doesNotMatch(input.prompt, /,\s*[,.]|: ,|\.\./);
+      }
+    }
+  }
+  const b = backend();
+  await b.call('submit', 'PRO', { feature: 'panel', params: { ...PARAMS.panel, prompt: 'Dutch angle. A nurse runs' } });
+  assert.match([...b.provider.jobs.values()][0].input.prompt, /^Tilted camera angle\. A nurse runs\./i); // the word "Dutch" gave Dutch signs
+  assert.equal(withoutSheetWords('a hat, ink sketch, professional storyboard, bold lines, film storyboard panel'), 'a hat, ink sketch, bold lines');
+});
+
+test('characters in a trained style are redrawn on top of the finished drawing', async () => {
+  const b = backend();
+  await b.call('submit', 'STUDIO', { feature: 'character_panel', params: { ...PARAMS.character_panel, scene_url: `${IMG}?scene` } });
+  const { input } = [...b.provider.jobs.values()][0];
+  assert.deepEqual(input.image_urls, [`${IMG}?scene`, IMG, IMG]);
+  assert.match(input.prompt, /^Image 1 is a finished drawing\. Images 2 to 3 are reference pictures/);
+});
+
+test('a region edit sends the picture and its marked copy, with the words of the user', async () => {
+  const b = backend();
+  await b.call('submit', 'PRO', { feature: 'inpaint', params: { prompt: 'a black dog on the road', image_url: IMG, marked_url: `${IMG}?marked` } });
+  const { input } = [...b.provider.jobs.values()][0];
+  assert.deepEqual(input.image_urls, [IMG, `${IMG}?marked`]);
+  assert.match(input.prompt, /change only what is inside that area: a black dog on the road\./);
 });
 
 test('trained styles are stored for good, other results are not', async () => {
@@ -240,4 +281,32 @@ test('app versions up to 1.0.97 can still draw panels', async () => {
 
 test('prompt weights for local models are not sent to the cloud', () => {
   assert.equal(cleanPrompt('(a tall man:1.4), , rain,  (night:1.2)'), 'a tall man, rain, night');
+});
+
+test("trouble with our own provider accounts never reads like the customer's problem", async (t) => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const b = withMedia(5), { fetch } = b.deps;
+  const refuse = (host, status, body) => { b.deps.fetch = async (u, i) => (new URL(String(u)).hostname === host ? Response.json(body, { status }) : fetch(u, i)); };
+  const calm = (e) => e.code === 'provider' && /on our side/.test(e.message) && !/upgrade|top up|cartesia|fal\.ai|40\d/i.test(e.message);
+  refuse('api.cartesia.ai', 402, { message: 'This feature is not available on the free tier, please upgrade your subscription at (https://play.cartesia.ai/subscription)' });
+  await assert.rejects(b.call('clone_voice', 'STUDIO', { name: 'Ana', audio_url: LINE }), calm);
+  await assert.rejects(b.call('speak', 'STUDIO', { voice_id: 'voice-123', text: 'hello' }), calm);
+  refuse('queue.fal.run', 403, { detail: 'User is locked. Reason: Exhausted balance. Top up your balance at fal.ai/dashboard/billing.' });
+  await assert.rejects(b.call('submit', 'STUDIO', { feature: 'panel', params: PARAMS.panel }), calm);
+  assert.equal(credits(b, 'STUDIO'), STUDIO);
+  assert.match(logged.mock.calls.map((c) => c.arguments.join(' ')).join('\n'), /free tier[^]*Exhausted balance/);
+  refuse('queue.fal.run', 422, { detail: [{ msg: 'The picture is too small' }] });
+  await assert.rejects(b.call('submit', 'STUDIO', { feature: 'panel', params: PARAMS.panel }), /picture is too small/);
+});
+
+test('a job that ends with a server error at the provider fails at once, and a short hiccup does not', async () => {
+  const b = backend({ polls: 0 }), { fetch } = b.deps;
+  const { generation_id } = await b.call('submit', 'PRO', { feature: 'pose', params: PARAMS.pose });
+  const answer = (body) => { b.deps.fetch = async (u, i) => (/requests\/[^/]+$/.test(new URL(String(u)).pathname) ? new Response(body, { status: 503 }) : fetch(u, i)); };
+  answer('<html>Bad gateway</html>');
+  await assert.rejects(b.call('status', 'PRO', { generation_id }), code('provider_busy')); // the app keeps waiting
+  answer(JSON.stringify({ detail: [{ loc: ['body'], msg: 'Downstream service unavailable', type: 'downstream_service_unavailable' }] }));
+  const s = await b.call('status', 'PRO', { generation_id });
+  assert.deepEqual([s.status, s.refunded], ['failed', true]);
+  assert.equal(credits(b), PRO);
 });

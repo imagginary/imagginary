@@ -4,6 +4,7 @@ import { settingsService } from '../services/SettingsService';
 import { comfyUIService } from '../services/ComfyUIService';
 import { AppSettings } from '../types';
 import CreditUsageBar from './CreditUsageBar';
+import { VOICE_CLONING } from '../../supabase/functions/_shared/pricing';
 
 interface Props {
   isPro: boolean;
@@ -433,10 +434,10 @@ export default function SettingsModal({ isPro, isStudio = false, onClose }: Prop
             )}
           </div>
 
-          <div className="border-t border-gray-800" />
+          {VOICE_CLONING && isStudio && <div className="border-t border-gray-800" />}
 
           {/* ── ElevenLabs BYOK ── */}
-          {isStudio && (
+          {VOICE_CLONING && isStudio && (
             <div className="space-y-3">
               <div className="flex items-center gap-2">
                 <p className="text-xs font-semibold text-gray-300 uppercase tracking-wide">Voice Cloning — ElevenLabs</p>

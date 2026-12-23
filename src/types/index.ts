@@ -121,6 +121,7 @@ export interface Panel {
   shotType: ShotType | null;
   angle: CameraAngle | null;
   mood: Mood | null;
+  ownSettings?: Partial<StructuredPrompt>; // what the user set themself, not what the app read from the description
   characters: string[]; // character ids
   notes: string;
   duration: number; // seconds, 1-10
@@ -288,4 +289,6 @@ export interface ScriptShot {
   timeOfDay: string;            // extracted from scene heading (NIGHT/DAY/DAWN/DUSK)
   characterNames: string[];     // raw names extracted from script
   assignedCharacterIds: string[]; // matched against project.characters
+  looks?: Record<string, string>; // how the script says people look, by name
+  edited?: boolean;             // the user changed the description, so the rest may no longer fit it
 }
