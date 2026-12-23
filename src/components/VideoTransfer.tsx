@@ -1,38 +1,25 @@
-/**
- * Phase 6E — VideoTransfer (Gemini-assisted)
- *
- * Modal for uploading a reference video and transferring its motion onto a
- * panel via Gemini 3.5 Flash motion analysis + Seedance/Veo cloud generation.
- *
- * Flow:
- *   1. Drop zone → file selected, duration read via ffprobe
- *   2. Optional user description of the motion
- *   3. Engine choice + "Generate Motion Transfer" — Gemini analyzes the video,
- *      the description is combined with the user's prompt, and the result is
- *      sent to Seedance or Veo via the existing cloud animate path.
- *
- * Pro+ only — Community users see an upgrade prompt.
- */
+/** Animates a panel from a short video: either copies the movement exactly, or describes it to a motion engine. */
 
 import React, { useState } from 'react';
 import { X, Upload, Film, Loader2, AlertCircle } from 'lucide-react';
-import { Character, Panel } from '../types';
-import { videoTransferService } from '../services/VideoTransferService';
+import { Panel } from '../types';
+import { videoTransferService, transferCost, MAX_DURATION_S } from '../services/VideoTransferService';
 import { comfyUIService } from '../services/ComfyUIService';
+import { CloudFeatureError, isCanceled } from '../services/CloudService';
+import { FEATURES } from '../../supabase/functions/_shared/pricing';
+import MotionEnginePicker, { motionEngineNote, useMotionEngine } from './MotionEnginePicker';
 import { ProFeatureGate } from './ProFeatureGate';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface VideoTransferProps {
   panel: Panel;
-  characters: Character[];
   isPro: boolean;
-  onComplete: (videoData: string, clipPath: string | null) => void;
+  onComplete: (videoData: string) => void;
   onClose: () => void;
   onUpgrade?: () => void;
+  onOpenSettings?: () => void;
 }
-
-const MAX_DURATION_S = 5;
 
 // ── Main component ────────────────────────────────────────────────────────────
 
@@ -42,6 +29,7 @@ export default function VideoTransfer({
   onComplete,
   onClose,
   onUpgrade,
+  onOpenSettings,
 }: VideoTransferProps) {
   const [dragOver, setDragOver] = useState(false);
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
@@ -49,7 +37,8 @@ export default function VideoTransfer({
   const [videoDuration, setVideoDuration] = useState<number | null>(null);
   const [validating, setValidating] = useState(false);
   const [userPrompt, setUserPrompt] = useState('');
-  const [engine, setEngine] = useState<'seedance' | 'seedance2' | 'veo'>('seedance');
+  const [mode, setMode] = useState<'copy' | 'describe'>('copy');
+  const [engine, setEngine] = useMotionEngine();
   const [isGenerating, setIsGenerating] = useState(false);
   const [analysisStep, setAnalysisStep] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -61,8 +50,8 @@ export default function VideoTransfer({
         <div className="bg-gray-950 border border-gray-800 rounded-xl max-w-sm w-full mx-4">
           <ProFeatureGate
             feature="Video Transfer"
-            description="Upload a reference video and describe the motion. AI analyzes the movement and animates your panel to match — no skeleton setup needed."
-            highlight="Powered by Gemini 3.5 + Seedance · ~2 min · 35 credits"
+            description="Film a movement on your phone and your panel's character repeats it."
+            highlight={`Up to ${MAX_DURATION_S} seconds · ${FEATURES.motion_transfer.credits} credits per second`}
             onUpgrade={() => { onUpgrade?.(); onClose(); }}
             tierRequired="pro"
           />
@@ -88,11 +77,7 @@ export default function VideoTransfer({
     try {
       const result = await videoTransferService.validateVideo(filePath);
       setVideoDuration(result.duration);
-      if (result.rejectionReason) {
-        setError(result.rejectionReason);
-      } else if (result.duration > MAX_DURATION_S) {
-        setError(`Video is ${result.duration.toFixed(1)}s — must be under ${MAX_DURATION_S} seconds.`);
-      }
+      if (!result.valid) setError(result.rejectionReason ?? 'This video cannot be used');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not read video metadata');
     } finally {
@@ -117,19 +102,22 @@ export default function VideoTransfer({
     e.preventDefault();
     setDragOver(false);
     const file = e.dataTransfer.files[0];
-    if (!file) return;
-    const filePath = (file as any).path;
-    if (filePath) {
-      await handleSelectVideo(filePath, file.name);
-    } else {
-      await handleBrowseFile();
-    }
+    if (!file || isGenerating) return;
+    const filePath = window.electronAPI?.getPathForFile(file);
+    if (filePath) await handleSelectVideo(filePath, file.name);
+  }
+
+  /** Closing while a job runs stops it. */
+  function handleClose() {
+    if (isGenerating) window.electronAPI?.cancelCloud();
+    onClose();
   }
 
   // ── Generate ──────────────────────────────────────────────────────────────────
 
   const canGenerate =
     !!selectedFilePath &&
+    !!panel.generatedImageData &&
     !validating &&
     !isGenerating &&
     (videoDuration ?? 0) > 0 &&
@@ -140,32 +128,21 @@ export default function VideoTransfer({
     setIsGenerating(true);
     setError(null);
 
+    const onProgress = (_pct: number, msg: string) => setAnalysisStep(msg);
+    const imageData = panel.generatedImageData ?? '';
     try {
-      setAnalysisStep('Analyzing video movement…');
-      const analysisResult = await window.electronAPI!.analyzeVideoMotion({
-        videoPath: selectedFilePath,
-      });
-
-      if (analysisResult.error) throw new Error(analysisResult.error);
-
-      const combinedPrompt = [analysisResult.motionDescription, userPrompt.trim()]
-        .filter(Boolean)
-        .join('. ');
-
-      setAnalysisStep('Generating motion clip…');
-
-      const onProgress = (_pct: number, msg: string) => setAnalysisStep(msg);
-      const imageData = panel.generatedImageData ?? '';
-      const result = engine === 'veo'
-        ? await comfyUIService.animatePanelVeo(imageData, combinedPrompt, onProgress)
-        : engine === 'seedance2'
-          ? await comfyUIService.animatePanelSeedance2(imageData, combinedPrompt, onProgress)
-          : await comfyUIService.animatePanelSeedance(imageData, combinedPrompt, onProgress);
-
-      onComplete(result, null);
-      onClose();
+      if (mode === 'copy') {
+        setAnalysisStep('Uploading your video…');
+        onComplete(await videoTransferService.transfer(imageData, selectedFilePath, userPrompt.trim(), onProgress));
+        return;
+      }
+      setAnalysisStep('Watching the movement…');
+      const analysis = await window.electronAPI!.analyzeVideoMotion({ videoPath: selectedFilePath });
+      if (!analysis.success) throw new CloudFeatureError(analysis.error ?? 'The movement could not be described', analysis.code ?? 'internal');
+      const prompt = [analysis.motionDescription, userPrompt.trim()].filter(Boolean).join('. ');
+      onComplete(await comfyUIService.animatePanelCloud(imageData, prompt, engine, onProgress));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Video Transfer failed');
+      if (!isCanceled(err)) setError(err instanceof Error ? err.message : 'Video transfer failed');
     } finally {
       setIsGenerating(false);
       setAnalysisStep('');
@@ -186,8 +163,8 @@ export default function VideoTransfer({
             <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-imagginary-900/60 text-imagginary-400 border border-imagginary-700/40 uppercase tracking-wide">Pro+</span>
           </div>
           <button
-            onClick={onClose}
-            disabled={isGenerating}
+            onClick={handleClose}
+            title={isGenerating ? 'Stop and close' : 'Close'}
             className="p-1.5 rounded text-gray-500 hover:text-gray-300 hover:bg-gray-800 transition-colors disabled:opacity-30"
           >
             <X className="w-4 h-4" />
@@ -196,7 +173,7 @@ export default function VideoTransfer({
 
         <div className="p-6">
           <p className="text-gray-400 text-xs mb-4">
-            Upload a reference video. AI will analyze the movement and animate your panel to match.
+            Pick a short video of someone moving. Your panel's character repeats the movement.
           </p>
 
           {error && (
@@ -211,7 +188,7 @@ export default function VideoTransfer({
             onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
             onDragLeave={() => setDragOver(false)}
             onDrop={handleDrop}
-            onClick={handleBrowseFile}
+            onClick={isGenerating ? undefined : handleBrowseFile}
             className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-colors ${
               dragOver
                 ? 'border-violet-500 bg-violet-950/20'
@@ -227,7 +204,7 @@ export default function VideoTransfer({
               <>
                 <Upload size={24} className="text-gray-500 mx-auto mb-2" />
                 <p className="text-gray-300 text-sm">Drop video here or click to browse</p>
-                <p className="text-gray-500 text-xs mt-1">MP4, MOV · Max {MAX_DURATION_S} seconds · 1080p recommended</p>
+                <p className="text-gray-500 text-xs mt-1">MP4, MOV · up to {MAX_DURATION_S} seconds · one person, whole body in view</p>
               </>
             )}
           </div>
@@ -251,7 +228,7 @@ export default function VideoTransfer({
         {selectedFilePath && (
           <div className="px-6 pb-4">
             <label className="text-xs font-medium text-gray-300 block mb-1.5">
-              Describe the motion <span className="text-gray-500 font-normal">(optional — AI will auto-describe from video)</span>
+              Anything to add? <span className="text-gray-500 font-normal">(optional)</span>
             </label>
             <textarea
               value={userPrompt}
@@ -261,45 +238,35 @@ export default function VideoTransfer({
               className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-600 focus:border-blue-500 focus:outline-none resize-none disabled:opacity-50"
               rows={2}
             />
-            <p className="text-xs text-gray-600 mt-1">
-              Your description is combined with AI's video analysis for best results
-            </p>
           </div>
         )}
 
         {/* Engine selector + Generate button */}
         {selectedFilePath && (
           <div className="px-6 pb-6">
-            <div className="flex items-center gap-2 mb-3 flex-wrap">
-              <span className="text-xs text-gray-500">Engine:</span>
-              <button
-                onClick={() => setEngine('seedance')}
-                disabled={isGenerating}
-                className={`px-3 py-1.5 text-xs rounded-lg transition-colors disabled:opacity-50 ${
-                  engine === 'seedance' ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400 hover:text-white'
-                }`}
-              >
-                Seedance 1.5 · ~2 min · 35 cr
-              </button>
-              <button
-                onClick={() => setEngine('seedance2')}
-                disabled={isGenerating}
-                className={`px-3 py-1.5 text-xs rounded-lg transition-colors disabled:opacity-50 ${
-                  engine === 'seedance2' ? 'bg-blue-500 text-white' : 'bg-gray-800 text-gray-400 hover:text-white'
-                }`}
-              >
-                Seedance 2.0 ✦ · ~2 min · 160 cr
-              </button>
-              <button
-                onClick={() => setEngine('veo')}
-                disabled={isGenerating}
-                className={`px-3 py-1.5 text-xs rounded-lg transition-colors disabled:opacity-50 ${
-                  engine === 'veo' ? 'bg-violet-600 text-white' : 'bg-gray-800 text-gray-400 hover:text-white'
-                }`}
-              >
-                Veo 3.1 ✦ · BYOK · ~1 min
-              </button>
+            <div className="grid grid-cols-2 gap-2 mb-3">
+              {([
+                ['copy', 'Copy the movement', 'Follows the video step by step'],
+                ['describe', 'Use it as a guide', 'Similar movement, freer camera'],
+              ] as const).map(([id, title, hint]) => (
+                <button
+                  key={id}
+                  onClick={() => setMode(id)}
+                  disabled={isGenerating}
+                  className={`px-3 py-2 text-left rounded-lg border transition-colors disabled:opacity-50 ${
+                    mode === id ? 'border-violet-500 bg-violet-950/40 text-white' : 'border-gray-700 bg-gray-900 text-gray-400 hover:text-white'
+                  }`}
+                >
+                  <div className="text-xs font-medium">{title}</div>
+                  <div className="text-[10px] opacity-75">{hint}</div>
+                </button>
+              ))}
             </div>
+            {mode === 'describe' && (
+              <div className="mb-3">
+                <MotionEnginePicker engine={engine} onChange={setEngine} disabled={isGenerating} onOpenSettings={onOpenSettings} />
+              </div>
+            )}
 
             <button
               onClick={handleGenerate}
@@ -307,13 +274,13 @@ export default function VideoTransfer({
               className="w-full py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-medium rounded-lg flex items-center justify-center gap-2"
             >
               {isGenerating && <Loader2 className="w-4 h-4 animate-spin" />}
-              {isGenerating ? analysisStep || 'Working…' : 'Generate Motion Transfer'}
+              {isGenerating ? analysisStep || 'Working…' : 'Animate panel'}
             </button>
 
             <p className="text-xs text-gray-600 text-center mt-2">
-              {engine === 'veo'
-                ? 'Billed to your Google account — no Imagginary credits charged'
-                : `Credits deducted on completion · ${engine === 'seedance2' ? '160' : '35'} credits`}
+              {mode === 'copy'
+                ? `${transferCost(videoDuration ?? 0)} credits for ${(videoDuration ?? 0).toFixed(1)} s · credits come back if it fails`
+                : motionEngineNote(engine)}
             </p>
           </div>
         )}

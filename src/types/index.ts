@@ -12,13 +12,14 @@ export interface License {
   activatedAt: number;
   expiresAt: number | null;
   lastValidatedAt: number;
-  lastCreditedAt: number;
 }
 
 export interface CreditBalance {
   subscriptionCredits: number;
   topUpCredits: number;
-  lastCreditedAt: number;
+  nextCreditAt: number | null;   // when the next monthly credits arrive
+  loraRunsUsed: number;          // style trainings used this month (Studio)
+  loraRunsLimit: number;
   tier: LicenseTier;
 }
 export type CameraAngle = string;
@@ -163,6 +164,8 @@ export interface StyleProfile {
   trainedAt?: number;
   trainingImageCount?: number;
   loraPath?: string;              // absolute path to .safetensors in userData/loras/
+  loraUrl?: string;               // where the cloud loads the trained style from
+  triggerWord?: string;
 }
 
 export interface Project {

@@ -7,12 +7,6 @@ export interface ExportResult {
   error?: string;
 }
 
-type ElectronAPI = {
-  exportAnimatic: (panelList: { imagePath: string | null; imageData: string | null; duration: number; voicePath?: string | null }[], outputPath: string) => Promise<{ success: boolean; outputPath?: string; error?: string }>;
-  onAnimaticProgress: (callback: (percent: number) => void) => () => void;
-  showExportDialog: (options: object) => Promise<{ canceled: boolean; filePath?: string }>;
-};
-
 export class AnimaticExporter {
   async export(panels: Panel[], onProgress?: (percent: number) => void): Promise<ExportResult> {
     const panelsWithImages = panels.filter((p) => p.generatedImagePath || p.generatedImageData);
@@ -20,7 +14,7 @@ export class AnimaticExporter {
       return { success: false, message: 'No generated panels to export', error: 'Generate at least one panel before exporting' };
     }
 
-    const electronAPI = (window as unknown as { electronAPI?: ElectronAPI }).electronAPI;
+    const electronAPI = window.electronAPI;
     if (!electronAPI) {
       return { success: false, message: 'Electron API not available', error: 'Running outside of Electron' };
     }

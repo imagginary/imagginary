@@ -1,0 +1,1531 @@
+{
+ "blackforestlabs/flux-3.1/fast/edit-image": {
+  "required": [
+   "prompt",
+   "image_urls"
+  ],
+  "props": {
+   "version": {
+    "types": [
+     "string"
+    ]
+   },
+   "enable_prompt_expansion": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "bounding_boxes": {
+    "types": [
+     "array",
+     "null"
+    ]
+   },
+   "resolution": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "1k",
+     "2k",
+     "4k"
+    ]
+   },
+   "safety_tolerance": {
+    "types": [
+     "integer"
+    ],
+    "min": 0,
+    "max": 4
+   },
+   "output_format": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "jpeg",
+     "png"
+    ]
+   },
+   "aspect_ratio": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "21:9",
+     "2:1",
+     "16:9",
+     "3:2",
+     "7:5",
+     "4:3",
+     "5:4",
+     "1:1",
+     "4:5",
+     "3:4",
+     "5:7",
+     "2:3",
+     "9:16",
+     "1:2"
+    ]
+   },
+   "image_urls": {
+    "types": [
+     "array"
+    ]
+   }
+  },
+  "returns": [
+   "images"
+  ]
+ },
+ "blackforestlabs/flux-3.1/fast/text-to-image": {
+  "required": [
+   "prompt"
+  ],
+  "props": {
+   "version": {
+    "types": [
+     "string"
+    ]
+   },
+   "enable_prompt_expansion": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "bounding_boxes": {
+    "types": [
+     "array",
+     "null"
+    ]
+   },
+   "resolution": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "1k",
+     "2k",
+     "4k"
+    ]
+   },
+   "safety_tolerance": {
+    "types": [
+     "integer"
+    ],
+    "min": 0,
+    "max": 4
+   },
+   "output_format": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "jpeg",
+     "png"
+    ]
+   },
+   "aspect_ratio": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "21:9",
+     "2:1",
+     "16:9",
+     "3:2",
+     "7:5",
+     "4:3",
+     "5:4",
+     "1:1",
+     "4:5",
+     "3:4",
+     "5:7",
+     "2:3",
+     "9:16",
+     "1:2"
+    ]
+   }
+  },
+  "returns": [
+   "images"
+  ]
+ },
+ "bytedance/seedance-2.0/fast/image-to-video": {
+  "required": [
+   "prompt",
+   "image_url"
+  ],
+  "props": {
+   "generate_audio": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "resolution": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "480p",
+     "720p"
+    ]
+   },
+   "return_last_frame": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "bitrate_mode": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "standard",
+     "high"
+    ]
+   },
+   "aspect_ratio": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "21:9",
+     "16:9",
+     "4:3",
+     "1:1",
+     "3:4",
+     "9:16"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "codec": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "H264",
+     "H265"
+    ]
+   },
+   "end_image_url": {
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   "end_user_id": {
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   "image_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "duration": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ]
+   }
+  }
+ },
+ "bytedance/seedance-2.0/mini/image-to-video": {
+  "required": [
+   "prompt",
+   "image_url"
+  ],
+  "props": {
+   "generate_audio": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "resolution": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "480p",
+     "720p"
+    ]
+   },
+   "codec": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "H264",
+     "H265"
+    ]
+   },
+   "aspect_ratio": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "21:9",
+     "16:9",
+     "4:3",
+     "1:1",
+     "3:4",
+     "9:16"
+    ]
+   },
+   "return_last_frame": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "end_image_url": {
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   "end_user_id": {
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   "image_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "duration": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ]
+   }
+  }
+ },
+ "fal-ai/flux-2/klein/4b/edit": {
+  "required": [
+   "prompt",
+   "image_urls"
+  ],
+  "props": {
+   "output_format": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "jpeg",
+     "png",
+     "webp"
+    ]
+   },
+   "image_size": {
+    "types": [
+     "ImageSize",
+     "string",
+     "null"
+    ]
+   },
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "seed": {
+    "types": [
+     "integer",
+     "null"
+    ]
+   },
+   "num_images": {
+    "types": [
+     "integer"
+    ],
+    "max": 4
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "image_urls": {
+    "types": [
+     "array"
+    ]
+   },
+   "num_inference_steps": {
+    "types": [
+     "integer"
+    ],
+    "max": 8
+   }
+  }
+ },
+ "fal-ai/flux-2/klein/9b/edit": {
+  "required": [
+   "prompt",
+   "image_urls"
+  ],
+  "props": {
+   "output_format": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "jpeg",
+     "png",
+     "webp"
+    ]
+   },
+   "image_size": {
+    "types": [
+     "ImageSize",
+     "string",
+     "null"
+    ]
+   },
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "seed": {
+    "types": [
+     "integer",
+     "null"
+    ]
+   },
+   "num_images": {
+    "types": [
+     "integer"
+    ],
+    "max": 4
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "image_urls": {
+    "types": [
+     "array"
+    ]
+   },
+   "num_inference_steps": {
+    "types": [
+     "integer"
+    ],
+    "max": 8
+   }
+  }
+ },
+ "fal-ai/flux/schnell": {
+  "required": [
+   "prompt"
+  ],
+  "props": {
+   "num_images": {
+    "types": [
+     "integer"
+    ],
+    "max": 4
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "guidance_scale": {
+    "types": [
+     "number"
+    ],
+    "max": 20
+   },
+   "acceleration": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "none",
+     "regular",
+     "high"
+    ]
+   },
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "seed": {
+    "types": [
+     "integer",
+     "null"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "output_format": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "jpeg",
+     "png"
+    ]
+   },
+   "num_inference_steps": {
+    "types": [
+     "integer"
+    ],
+    "max": 12
+   },
+   "image_size": {
+    "types": [
+     "ImageSize",
+     "string"
+    ]
+   }
+  }
+ },
+ "fal-ai/kling-video/ai-avatar/v2/standard": {
+  "required": [
+   "image_url",
+   "audio_url"
+  ],
+  "props": {
+   "audio_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "image_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   }
+  },
+  "returns": [
+   "duration",
+   "video"
+  ]
+ },
+ "fal-ai/krea-2-trainer": {
+  "required": [
+   "images_data_url"
+  ],
+  "props": {
+   "learning_rate": {
+    "types": [
+     "number"
+    ],
+    "min": 1e-06,
+    "max": 0.01
+   },
+   "images_data_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "trigger_phrase": {
+    "types": [
+     "string"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "debug_dataset": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "resolution": {
+    "types": [
+     "integer"
+    ],
+    "enum": [
+     768,
+     1024
+    ]
+   },
+   "auto_captioning": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "Off",
+     "Object/Character",
+     "Style",
+     "Custom"
+    ]
+   },
+   "steps": {
+    "types": [
+     "integer"
+    ],
+    "min": 50,
+    "max": 10000
+   }
+  },
+  "returns": [
+   "config_file",
+   "lora_file",
+   "prompt_enhancement_system_prompt",
+   "debug_dataset"
+  ]
+ },
+ "fal-ai/krea-2/turbo/lora": {
+  "required": [
+   "prompt"
+  ],
+  "props": {
+   "enable_prompt_expansion": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "seed": {
+    "types": [
+     "integer",
+     "null"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "output_format": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "jpeg",
+     "png"
+    ]
+   },
+   "image_size": {
+    "types": [
+     "ImageSize",
+     "string"
+    ],
+    "enum": [
+     "square_hd",
+     "square",
+     "portrait_4_3",
+     "portrait_16_9",
+     "landscape_4_3",
+     "landscape_16_9"
+    ]
+   },
+   "loras": {
+    "types": [
+     "array"
+    ]
+   },
+   "acceleration": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "none",
+     "regular"
+    ]
+   },
+   "num_images": {
+    "types": [
+     "integer"
+    ],
+    "min": 1,
+    "max": 4
+   }
+  },
+  "returns": [
+   "images",
+   "timings",
+   "has_nsfw_concepts",
+   "seed",
+   "prompt",
+   "actual_prompt"
+  ]
+ },
+ "fal-ai/minimax/hailuo-2.3-fast/standard/image-to-video": {
+  "required": [
+   "prompt",
+   "image_url"
+  ],
+  "props": {
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "prompt_optimizer": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "image_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ],
+    "maxLength": 2000
+   },
+   "duration": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "6",
+     "10"
+    ]
+   }
+  }
+ },
+ "fal-ai/veo3.1/fast/image-to-video": {
+  "required": [
+   "prompt",
+   "image_url"
+  ],
+  "props": {
+   "duration": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "4s",
+     "6s",
+     "8s"
+    ]
+   },
+   "negative_prompt": {
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   "image_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "resolution": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "720p",
+     "1080p",
+     "4k"
+    ]
+   },
+   "generate_audio": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "auto_fix": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "seed": {
+    "types": [
+     "integer",
+     "null"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ],
+    "maxLength": 20000
+   },
+   "aspect_ratio": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "16:9",
+     "9:16"
+    ]
+   },
+   "safety_tolerance": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "1",
+     "2",
+     "3",
+     "4",
+     "5",
+     "6"
+    ]
+   }
+  }
+ },
+ "fal-ai/wan-motion": {
+  "required": [
+   "video_url",
+   "image_url"
+  ],
+  "props": {
+   "video_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "seed": {
+    "types": [
+     "integer",
+     "null"
+    ]
+   },
+   "acceleration": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "none",
+     "regular"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "image_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "adapt_motion": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "enhance_identity": {
+    "types": [
+     "boolean"
+    ]
+   }
+  },
+  "returns": [
+   "prompt",
+   "seed",
+   "video"
+  ]
+ },
+ "fal-ai/wan/v2.2-a14b/image-to-video/turbo": {
+  "required": [
+   "prompt",
+   "image_url"
+  ],
+  "props": {
+   "video_write_mode": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "fast",
+     "balanced",
+     "small"
+    ]
+   },
+   "aspect_ratio": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "16:9",
+     "9:16",
+     "1:1"
+    ]
+   },
+   "seed": {
+    "types": [
+     "integer",
+     "null"
+    ]
+   },
+   "video_quality": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "low",
+     "medium",
+     "high",
+     "maximum"
+    ]
+   },
+   "acceleration": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "none",
+     "regular"
+    ]
+   },
+   "enable_output_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "end_image_url": {
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   "image_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "resolution": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "480p",
+     "580p",
+     "720p"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "enable_prompt_expansion": {
+    "types": [
+     "boolean"
+    ]
+   }
+  }
+ },
+ "fal-ai/z-image-trainer": {
+  "required": [
+   "image_data_url"
+  ],
+  "props": {
+   "training_type": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "content",
+     "style",
+     "balanced"
+    ]
+   },
+   "learning_rate": {
+    "types": [
+     "number"
+    ]
+   },
+   "default_caption": {
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   "steps": {
+    "types": [
+     "integer"
+    ],
+    "max": 10000
+   },
+   "image_data_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   }
+  }
+ },
+ "fal-ai/z-image/turbo/inpaint": {
+  "required": [
+   "prompt",
+   "image_url",
+   "mask_image_url"
+  ],
+  "props": {
+   "enable_prompt_expansion": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "output_format": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "jpeg",
+     "png",
+     "webp"
+    ]
+   },
+   "control_end": {
+    "types": [
+     "number"
+    ],
+    "min": 0,
+    "max": 1
+   },
+   "mask_image_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "num_inference_steps": {
+    "types": [
+     "integer"
+    ],
+    "min": 1,
+    "max": 8
+   },
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "num_images": {
+    "types": [
+     "integer"
+    ],
+    "min": 1,
+    "max": 4
+   },
+   "image_size": {
+    "types": [
+     "ImageSize",
+     "string"
+    ],
+    "enum": [
+     "square_hd",
+     "square",
+     "portrait_4_3",
+     "portrait_16_9",
+     "landscape_4_3",
+     "landscape_16_9",
+     "auto"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "strength": {
+    "types": [
+     "number"
+    ],
+    "max": 1
+   },
+   "control_start": {
+    "types": [
+     "number"
+    ],
+    "min": 0,
+    "max": 1
+   },
+   "image_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "control_scale": {
+    "types": [
+     "number"
+    ],
+    "min": 0,
+    "max": 1
+   },
+   "seed": {
+    "types": [
+     "integer",
+     "null"
+    ]
+   },
+   "acceleration": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "none",
+     "regular",
+     "high"
+    ]
+   }
+  },
+  "returns": [
+   "timings",
+   "prompt",
+   "seed",
+   "images",
+   "has_nsfw_concepts"
+  ]
+ },
+ "fal-ai/z-image/turbo/lora": {
+  "required": [
+   "prompt"
+  ],
+  "props": {
+   "enable_prompt_expansion": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "loras": {
+    "types": [
+     "array"
+    ]
+   },
+   "seed": {
+    "types": [
+     "integer",
+     "null"
+    ]
+   },
+   "output_format": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "jpeg",
+     "png",
+     "webp"
+    ]
+   },
+   "num_inference_steps": {
+    "types": [
+     "integer"
+    ],
+    "max": 8
+   },
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "num_images": {
+    "types": [
+     "integer"
+    ],
+    "max": 4
+   },
+   "image_size": {
+    "types": [
+     "ImageSize",
+     "string"
+    ]
+   },
+   "acceleration": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "none",
+     "regular",
+     "high"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   }
+  }
+ },
+ "meta/muse-image-2": {
+  "required": [
+   "prompt"
+  ],
+  "props": {
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "num_images": {
+    "types": [
+     "integer"
+    ],
+    "min": 1,
+    "max": 10
+   },
+   "output_format": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "jpeg",
+     "png",
+     "webp"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "image_size": {
+    "types": [
+     "ImageSize",
+     "string",
+     "null"
+    ],
+    "enum": [
+     "square_hd",
+     "square",
+     "portrait_4_3",
+     "portrait_16_9",
+     "landscape_4_3",
+     "landscape_16_9"
+    ]
+   },
+   "aspect_ratio": {
+    "types": [
+     "string",
+     "null"
+    ]
+   }
+  },
+  "returns": [
+   "images"
+  ]
+ },
+ "meta/muse-image-2/edit": {
+  "required": [
+   "prompt",
+   "image_urls"
+  ],
+  "props": {
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "num_images": {
+    "types": [
+     "integer"
+    ],
+    "min": 1,
+    "max": 10
+   },
+   "output_format": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "jpeg",
+     "png",
+     "webp"
+    ]
+   },
+   "aspect_ratio": {
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   },
+   "image_size": {
+    "types": [
+     "ImageSize",
+     "string",
+     "null"
+    ],
+    "enum": [
+     "square_hd",
+     "square",
+     "portrait_4_3",
+     "portrait_16_9",
+     "landscape_4_3",
+     "landscape_16_9"
+    ]
+   },
+   "image_urls": {
+    "types": [
+     "array"
+    ]
+   }
+  },
+  "returns": [
+   "images"
+  ]
+ },
+ "meta/muse-video-2/image-to-video": {
+  "required": [
+   "prompt",
+   "image_url"
+  ],
+  "props": {
+   "aspect_ratio": {
+    "types": [
+     "string",
+     "null"
+    ],
+    "enum": [
+     "16:9",
+     "9:16",
+     "1:1",
+     "4:3",
+     "3:4",
+     "21:9"
+    ]
+   },
+   "image_url": {
+    "types": [
+     "string"
+    ]
+   },
+   "duration": {
+    "types": [
+     "integer"
+    ],
+    "min": 4,
+    "max": 30
+   },
+   "resolution": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "720p"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   }
+  },
+  "returns": [
+   "video"
+  ]
+ },
+ "minimax/h3-max-turbo/image-to-video": {
+  "required": [
+   "prompt"
+  ],
+  "props": {
+   "target_audio_url": {
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   "duration": {
+    "types": [
+     "number"
+    ],
+    "min": 0.92,
+    "max": 15
+   },
+   "seed": {
+    "types": [
+     "integer",
+     "null"
+    ]
+   },
+   "prompt_expansion_mode": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "disabled",
+     "balanced",
+     "quality"
+    ]
+   },
+   "generate_audio": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "image_url": {
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   "end_image_url": {
+    "types": [
+     "string",
+     "null"
+    ]
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "resolution": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "480P",
+     "768P",
+     "1080P"
+    ]
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ]
+   }
+  },
+  "returns": [
+   "timings",
+   "video",
+   "expanded_prompt"
+  ]
+ }
+}

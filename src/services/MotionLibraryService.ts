@@ -1,17 +1,15 @@
 /**
- * Phase 6C — MotionLibraryService
- *
- * Manages the motion clip library: searching, loading pose sequences,
- * applying clips to panels via ComfyUI ControlNet + Wan 2.2, and
- * extracting pose from user-uploaded reference videos (Pro only).
+ * The motion clip library: listing, searching and applying clips to panels.
  */
 
 import { MotionClip } from '../types';
 import { PoseKeyframe } from '../data/PoseVocabulary';
-import { expandSequence, renderPoseToDataURL } from './PoseEngineService';
+import { renderPoseToDataURL } from './PoseEngineService';
 import { comfyUIService } from './ComfyUIService';
+import type { MotionEngine } from './ComfyUIService';
 import { licenseService } from './LicenseService';
-import { getOllamaUrl, getComfyUIUrl } from '../config/services';
+import type { ProgressFn } from './CloudService';
+import { ollamaService, extractJSON } from './OllamaService';
 
 // ── Starter library index (bundled — works without Pexels API key) ────────────
 
@@ -44,20 +42,6 @@ class MotionLibraryService {
   private allClips: MotionClip[] = [];
   private poseCache: Map<string, PoseKeyframe[]> = new Map();
   private loaded = false;
-  private comfyBaseUrl: string | null = null;
-
-  async getComfyBaseUrl(): Promise<string> {
-    if (this.comfyBaseUrl) return this.comfyBaseUrl;
-    if (window.electronAPI?.getComfyUIProxyPort) {
-      const port = await window.electronAPI!.getComfyUIProxyPort();
-      if (port) {
-        this.comfyBaseUrl = `http://127.0.0.1:${port}`;
-        return this.comfyBaseUrl;
-      }
-    }
-    return getComfyUIUrl();
-  }
-
   /** Load the library index (starter + any clips from resources/motion_library/). */
   async loadLibrary(): Promise<MotionClip[]> {
     if (this.loaded) return this.allClips;
@@ -128,32 +112,14 @@ class MotionLibraryService {
       const clipList = this.allClips
         .map((c) => `id:${c.id} name:${c.name} tags:${c.tags.join(',')}`)
         .join('\n');
-      const res = await fetch(`${getOllamaUrl()}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'qwen2.5:latest',
-          messages: [
-            { role: 'system', content: 'You are a motion library search assistant. Return ONLY a JSON array of clip IDs matching the query, most relevant first, max 10.' },
-            { role: 'user', content: `Query: "${description}"\nClips:\n${clipList}\nRespond with only a JSON array like ["id1","id2"]` },
-          ],
-          stream: false,
-          options: { temperature: 0.3 },
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-      if (res.ok) {
-        const data = await res.json() as { message: { content: string } };
-        const content = data.message?.content ?? '';
-        const match = content.match(/\[[\s\S]*\]/);
-        if (match) {
-          const ids: string[] = JSON.parse(match[0]);
-          if (Array.isArray(ids)) {
-            return ids
-              .map((id) => this.allClips.find((c) => c.id === id))
-              .filter(Boolean) as MotionClip[];
-          }
-        }
+      const ids = extractJSON(await ollamaService.ask(
+        'You are a motion library search assistant. Return ONLY a JSON array of clip IDs matching the query, most relevant first, max 10.',
+        `Query: "${description}"\nClips:\n${clipList}\nRespond with only a JSON array like ["id1","id2"]`,
+        15_000,
+      ));
+      if (Array.isArray(ids)) {
+        const found = ids.map((id) => this.allClips.find((c) => c.id === id)).filter((c): c is MotionClip => !!c);
+        if (found.length > 0) return found;
       }
     } catch { /* ignore LLM errors, return keyword results */ }
 
@@ -188,73 +154,17 @@ class MotionLibraryService {
   }
 
   /**
-   * Apply a library clip to a panel image via ComfyUI ControlNet + Wan 2.2.
-   * Returns base64 video data URL.
+   * Animates a panel with the movement a clip describes: in the cloud for Pro and
+   * Studio, or with Wan 2.2 in the user's own ComfyUI. Returns the clip as a data URL.
    */
-  async applyClipToCharacter(
-    clipId: string,
-    panelImageData: string,
-    onProgress?: (pct: number, msg: string) => void,
-    motionEngine: 'seedance' | 'seedance2' | 'veo' = 'seedance'
-  ): Promise<{ videoData: string; videoPath: string | null }> {
+  async applyClipToCharacter(clipId: string, panelImageData: string, onProgress?: ProgressFn, engine: MotionEngine = 'standard'): Promise<string> {
     const clip = this.allClips.find((c) => c.id === clipId);
     const motionPrompt = clip
-      ? `${clip.name}, ${clip.tags.join(', ')}`
-      : 'smooth character animation, cinematic quality';
-
-    if (licenseService.isPro() || licenseService.isStudio()) {
-      // Pro/Studio: Seedance or Veo cloud — no local Wan fallback
-      const engineLabel = motionEngine === 'veo' ? 'Veo 3.1' : motionEngine === 'seedance2' ? 'Seedance 2.0' : 'Seedance';
-      onProgress?.(5, `Sending to ${engineLabel} cloud…`);
-      const cloudVideo = motionEngine === 'veo'
-        ? await comfyUIService.animatePanelVeo(panelImageData, motionPrompt, onProgress)
-        : motionEngine === 'seedance2'
-          ? await comfyUIService.animatePanelSeedance2(panelImageData, motionPrompt, onProgress)
-          : await comfyUIService.animatePanelSeedance(panelImageData, motionPrompt, onProgress);
-      onProgress?.(100, 'Animation complete');
-      return { videoData: cloudVideo, videoPath: null };
-    }
-
-    // Community: local Wan only
-    onProgress?.(15, 'Sending to Wan 2.2…');
-    const videoData = await comfyUIService.animatePanel(
-      panelImageData,
-      motionPrompt,
-      onProgress,
-    );
-    onProgress?.(100, 'Animation complete');
-    return { videoData, videoPath: null };
-  }
-
-  /** Upload a user's reference video and extract a pose sequence (Pro only). */
-  async uploadReferenceVideo(
-    videoPath: string
-  ): Promise<MotionClip & { poseSequence: PoseKeyframe[] }> {
-    const result = await window.electronAPI?.extractVideoPose?.(videoPath);
-    if (!result?.success) {
-      throw new Error(result?.error ?? 'Failed to extract pose from video');
-    }
-
-    const sequence: PoseKeyframe[] = result.sequence;
-    const thumbnail = sequence.length > 0 ? renderPoseToDataURL(sequence[0], 120, 160) : null;
-    const id = `user_${Date.now()}`;
-    const clip: MotionClip & { poseSequence: PoseKeyframe[] } = {
-      id,
-      name: result.name ?? 'Custom Motion',
-      description: result.description ?? 'User-uploaded reference motion',
-      category: 'action',
-      duration: result.duration ?? sequence.length / 8,
-      thumbnail,
-      poseSequencePath: result.sequencePath ?? null,
-      tags: ['custom', 'uploaded'],
-      confidence: result.confidence ?? 75,
-      poseSequence: sequence,
-    };
-
-    // Add to in-memory library
-    this.allClips.unshift(clip);
-    this.poseCache.set(id, sequence);
-    return clip;
+      ? `The character performs this movement: ${clip.description || clip.name}. ${clip.tags.join(', ')}. Smooth, natural motion, steady camera`
+      : 'Smooth character animation, cinematic quality';
+    return licenseService.isPro()
+      ? comfyUIService.animatePanelCloud(panelImageData, motionPrompt, engine, onProgress)
+      : comfyUIService.animatePanel(panelImageData, motionPrompt, onProgress);
   }
 
   // ── Private helpers ──────────────────────────────────────────────────────────
@@ -266,64 +176,6 @@ class MotionLibraryService {
     throw new Error('not found');
   }
 
-  private async pollComfyResult(
-    baseUrl: string,
-    promptId: string,
-    onProgress?: (pct: number, msg: string) => void,
-    timeoutMs = 600_000
-  ): Promise<string> {
-    const deadline = Date.now() + timeoutMs;
-    let pct = 25;
-
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 2000));
-
-      try {
-        const histRes = await fetch(`${baseUrl}/history/${promptId}`);
-        if (!histRes.ok) continue;
-        const history = await histRes.json();
-        const entry = history[promptId];
-
-        if (!entry) {
-          // Still queued — pulse progress
-          pct = Math.min(pct + 1, 90);
-          onProgress?.(pct, 'Generating animation…');
-          continue;
-        }
-
-        if (entry.status?.status_str === 'error') {
-          throw new Error(entry.status.messages?.join(' ') ?? 'ComfyUI error');
-        }
-
-        // Find video output
-        const outputs = entry.outputs ?? {};
-        for (const nodeOut of Object.values(outputs) as any[]) {
-          if (nodeOut?.videos?.length > 0) {
-            const video = nodeOut.videos[0];
-            const videoUrl = `${baseUrl}/view?filename=${encodeURIComponent(video.filename)}&type=output`;
-            onProgress?.(95, 'Downloading result…');
-            const blob = await (await fetch(videoUrl)).blob();
-            return await this.blobToDataURL(blob);
-          }
-        }
-
-        onProgress?.(pct, 'Processing output…');
-        pct = Math.min(pct + 2, 90);
-      } catch (err) {
-        if (err instanceof Error && err.message.startsWith('ComfyUI error')) throw err;
-      }
-    }
-    throw new Error('Motion generation timed out (10 min)');
-  }
-
-  private blobToDataURL(blob: Blob): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
-  }
 }
 
 export const motionLibraryService = new MotionLibraryService();

@@ -1,14 +1,7 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 // Preload runs in sandboxed context — no Node.js core modules.
 // All file/OS operations are delegated to the main process via IPC.
-
-// Synchronous check — runs before React mounts, so localStorage is clean
-// before useState(() => localStorage.getItem('imagginary_onboarded')) fires.
-const isFresh = ipcRenderer.sendSync('is-fresh-install-sync');
-if (isFresh) {
-  localStorage.removeItem('imagginary_onboarded');
-}
 
 contextBridge.exposeInMainWorld('electronAPI', {
   // Project persistence
@@ -19,8 +12,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   showExportDialog: (options) => ipcRenderer.invoke('show-export-dialog', options),
 
   // Image operations
+  exportImage: (base64, filePath) => ipcRenderer.invoke('export-image', base64, filePath),
+  exportAudio: (sourcePath) => ipcRenderer.invoke('export-audio', sourcePath),
   saveImage: (base64Data, fileName) => ipcRenderer.invoke('save-image', base64Data, fileName),
   readImage: (filePath) => ipcRenderer.invoke('read-image', filePath),
+
+  // Real path of a file the user picked or dropped ('' for anything else). Electron no longer
+  // puts a path on File objects. The main process is told, so it may read this file.
+  getPathForFile: (file) => {
+    let p = '';
+    try { p = webUtils.getPathForFile(file); } catch { /* not a file from the user */ }
+    if (p) ipcRenderer.sendSync('approve-user-file', p);
+    return p;
+  },
 
   // Video operations
   saveVideo: (base64Data, fileName) => ipcRenderer.invoke('save-video', base64Data, fileName),
@@ -46,11 +50,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // Phase 6B — Pose Engine
-  onPoseAnimationProgress: (cb) => {
-    const handler = (_event, data) => cb(data);
-    ipcRenderer.on('pose-animation-progress', handler);
-    return () => ipcRenderer.removeListener('pose-animation-progress', handler);
-  },
   checkControlnetOpenpose: () => ipcRenderer.invoke('check-controlnet-openpose'),
   downloadControlnetOpenpose: () => ipcRenderer.invoke('download-controlnet-openpose'),
   onControlnetDownloadProgress: (cb) => {
@@ -108,47 +107,32 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Phase 6C — Motion Library
   getMotionLibraryIndex: () => ipcRenderer.invoke('get-motion-library-index'),
   getMotionClipSequence: (clipId) => ipcRenderer.invoke('get-motion-clip-sequence', clipId),
-  applyMotionClip: (params) => ipcRenderer.invoke('apply-motion-clip', params),
-  extractVideoPose: (videoPath) => ipcRenderer.invoke('extract-video-pose', videoPath),
-  onMotionClipProgress: (cb) => {
-    const handler = (_event, data) => cb(data);
-    ipcRenderer.on('motion-clip-progress', handler);
-    return () => ipcRenderer.removeListener('motion-clip-progress', handler);
-  },
 
   // Phase 6E — Video Transfer (Pro+)
   validateTransferVideo: (filePath) => ipcRenderer.invoke('validate-transfer-video', filePath),
-  extractTransferPoses: (filePath) => ipcRenderer.invoke('extract-transfer-poses', filePath),
-  cleanupTransferFrames: (tempDir) => ipcRenderer.invoke('cleanup-transfer-frames', tempDir),
-  onTransferPoseProgress: (cb) => {
-    const handler = (_event, data) => cb(data);
-    ipcRenderer.on('transfer-pose-progress', handler);
-    return () => ipcRenderer.removeListener('transfer-pose-progress', handler);
-  },
   analyzeVideoMotion: (params) => ipcRenderer.invoke('analyze-video-motion', params),
 
-  // Credits (main-process store — not accessible from DevTools)
-  getCredits:   ()    => ipcRenderer.invoke('get-credits'),
-  spendCredits: (cost) => ipcRenderer.invoke('spend-credits', cost),
-  setCredits:   (bal)  => ipcRenderer.invoke('set-credits', bal),
-  resetCredits: ()    => ipcRenderer.invoke('reset-credits'),
+  // Credits — kept by the server; this is the last known balance
+  getCredits: () => ipcRenderer.invoke('get-credits'),
+  onCreditsChanged: (cb) => {
+    const handler = (_event, credits) => cb(credits);
+    ipcRenderer.on('credits-changed', handler);
+    return () => ipcRenderer.removeListener('credits-changed', handler);
+  },
 
   // License / Dodo Payments
   validateLicense: (key) => ipcRenderer.invoke('validate-license', key),
   getLicense: () => ipcRenderer.invoke('get-license'),
-  saveLicense: (license) => ipcRenderer.invoke('save-license', license),
   clearLicense: () => ipcRenderer.invoke('clear-license'),
-  openCheckout: (tier) => ipcRenderer.invoke('open-checkout', tier),
+  openCheckout: (item) => ipcRenderer.invoke('open-checkout', { item }),
   openCustomerPortal: () => ipcRenderer.invoke('open-customer-portal'),
-  validateTopup: (code) => ipcRenderer.invoke('validate-topup', code),
-  openTopupCheckout: (pack) => ipcRenderer.invoke('open-topup-checkout', pack),
+  redeemTopup: (code) => ipcRenderer.invoke('redeem-topup', { code }),
 
-  // Phase 15 — Voice Layer (edge-tts)
-  checkCoquiTTS: () => ipcRenderer.invoke('check-coqui-tts'),
+  // Voices
+  checkVoiceEngine: () => ipcRenderer.invoke('check-voice-engine'),
   getVoiceLibrary: () => ipcRenderer.invoke('get-voice-library'),
-  getVoiceSample: (voiceId) => ipcRenderer.invoke('get-voice-sample', voiceId),
   generateVoice: (params) => ipcRenderer.invoke('generate-voice', params),
-  installCoquiTTS: () => ipcRenderer.invoke('install-coqui-tts'),
+  installVoiceEngine: () => ipcRenderer.invoke('install-voice-engine'),
   cloneVoice: (params) => ipcRenderer.invoke('clone-voice', params),
   generateClonedVoice: (params) => ipcRenderer.invoke('generate-cloned-voice', params),
   checkVoiceCloneProviders: () => ipcRenderer.invoke('check-voice-clone-providers'),
@@ -161,11 +145,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   readFileAsBase64: (filePath) => ipcRenderer.invoke('read-file-as-base64', filePath),
   deleteFile: (filePath) => ipcRenderer.invoke('delete-file', filePath),
   exportPanelWithVoice: (params) => ipcRenderer.invoke('export-panel-with-voice', params),
-  onJoinSharedProject: (cb) => {
-    const handler = (_event, data) => cb(data);
-    ipcRenderer.on('join-shared-project', handler);
-    return () => ipcRenderer.removeListener('join-shared-project', handler);
-  },
   onSharedStudioJoin: (cb) => {
     const handler = (_event, data) => cb(data);
     ipcRenderer.on('shared-studio-join', handler);
@@ -182,50 +161,33 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('install-progress', handler);
   },
 
-  // Cloud API proxy — keys live in main process only, never in renderer bundle
-  falFluxSchnell:      (params) => ipcRenderer.invoke('fal-flux-schnell', params),
-  falIPAdapter:        (params) => ipcRenderer.invoke('fal-ipadapter', params),
-  falFluxFill:         (params) => ipcRenderer.invoke('fal-flux-fill', params),
-  falControlnetPose:   (params) => ipcRenderer.invoke('fal-controlnet-pose', params),
-  pollPoseGeneration:  (args)   => ipcRenderer.invoke('poll-pose-generation', args),
-  cancelPoseGeneration:(args)   => ipcRenderer.invoke('cancel-pose-generation', args),
-  falSeedance:         (params) => ipcRenderer.invoke('fal-seedance', params),
-  falSeedance2:        (params) => ipcRenderer.invoke('fal-seedance-2', params),
+  // Cloud features — run on the Imagginary backend, which holds the provider keys
+  cloudPanel:          (params) => ipcRenderer.invoke('cloud-panel', params),
+  cloudCharacterPanel: (params) => ipcRenderer.invoke('cloud-character-panel', params),
+  cloudInpaint:        (params) => ipcRenderer.invoke('cloud-inpaint', params),
+  cloudPose:           (params) => ipcRenderer.invoke('cloud-pose', params),
+  cloudMotion:         (params) => ipcRenderer.invoke('cloud-motion', params),
+  cloudMotionTransfer: (params) => ipcRenderer.invoke('cloud-motion-transfer', params),
+  cloudLipSync:        (params) => ipcRenderer.invoke('cloud-lipsync', params),
+  cloudParse:          (params) => ipcRenderer.invoke('cloud-parse', params),
+  cancelCloud:         () => ipcRenderer.send('cancel-cloud'),
   falVeo:              (params) => ipcRenderer.invoke('fal-veo', params),
-  falWanMotion:        (params) => ipcRenderer.invoke('fal-wan-motion', params),
   saveVeoKey:          (params) => ipcRenderer.invoke('save-veo-key', params),
-  checkVeoKey:         ()       => ipcRenderer.invoke('check-veo-key'),
-  cancelFalVideo:      () => ipcRenderer.send('cancel-fal-video'),
-  uploadVideoToFal:    (videoPath) => ipcRenderer.invoke('upload-video-to-fal', videoPath),
+  checkVeoKey:         () => ipcRenderer.invoke('check-veo-key'),
   interruptComfyUI:    () => ipcRenderer.invoke('interrupt-comfyui'),
-  syncsoLipSync:       (params) => ipcRenderer.invoke('syncso-lipsync', params),
-  deepSeekShot:        (params) => ipcRenderer.invoke('deepseek-parse-shot', params),
-  deepSeekScreenplay:  (params) => ipcRenderer.invoke('deepseek-parse-screenplay', params),
   onCloudProgress: (cb) => {
     const handler = (_event, data) => cb(data);
     ipcRenderer.on('cloud-progress', handler);
     return () => ipcRenderer.removeListener('cloud-progress', handler);
   },
 
-  // Brand LoRA Training
-  uploadTrainingImages:  (params) => ipcRenderer.invoke('upload-training-images', params),
-  startLoraTraining:     (params) => ipcRenderer.invoke('start-lora-training', params),
-  pollLoraTraining:      (params) => ipcRenderer.invoke('poll-lora-training', params),
-  installLora:           (params) => ipcRenderer.invoke('install-lora', params),
+  // Style training (Studio)
+  startStyleTraining:    (params) => ipcRenderer.invoke('start-style-training', params),
+  pollStyleTraining:     (params) => ipcRenderer.invoke('poll-style-training', params),
+  saveStyleFile:         (params) => ipcRenderer.invoke('save-style-file', params),
   getCustomStyles:       ()       => ipcRenderer.invoke('get-custom-styles'),
   saveCustomStyle:       (params) => ipcRenderer.invoke('save-custom-style', params),
-  deleteCustomStyle:         (params) => ipcRenderer.invoke('delete-custom-style', params),
-  cleanupTrainingUploads:    (params) => ipcRenderer.invoke('cleanup-training-uploads', params),
-  onLoraUploadProgress: (cb) => {
-    const handler = (_event, data) => cb(data);
-    ipcRenderer.on('lora-upload-progress', handler);
-    return () => ipcRenderer.removeListener('lora-upload-progress', handler);
-  },
-  onLoraInstallProgress: (cb) => {
-    const handler = (_event, data) => cb(data);
-    ipcRenderer.on('lora-install-progress', handler);
-    return () => ipcRenderer.removeListener('lora-install-progress', handler);
-  },
+  deleteCustomStyle:     (params) => ipcRenderer.invoke('delete-custom-style', params),
 
   // Platform (safe to read in preload)
   platform: process.platform,

@@ -11,6 +11,23 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    name: Types and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - run: npm run typecheck
+      - run: npm test
+
   build-windows:
     name: Build (Windows)
     runs-on: windows-latest
@@ -24,6 +41,12 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Use the release tag as the app version
+        # The updater compares this number, so it has to match the tag.
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
 
       - name: Download Ollama binary (Windows)
         # Pin version here when upgrading Ollama: https://github.com/ollama/ollama/releases
@@ -50,7 +73,6 @@ jobs:
       - name: Write runtime config
         env:
           LICENSE_HMAC_SECRET:             ${{ secrets.LICENSE_HMAC_SECRET }}
-          DODO_API_KEY:                    ${{ secrets.DODO_API_KEY }}
           DODO_PRO_CHECKOUT_URL:           ${{ secrets.DODO_PRO_CHECKOUT_URL }}
           DODO_STUDIO_CHECKOUT_URL:        ${{ secrets.DODO_STUDIO_CHECKOUT_URL }}
           DODO_PRO_ANNUAL_CHECKOUT_URL:    ${{ secrets.DODO_PRO_ANNUAL_CHECKOUT_URL }}
@@ -59,12 +81,6 @@ jobs:
           DODO_STANDARD_CREDITS_URL:       ${{ secrets.DODO_STANDARD_CREDITS_URL }}
           DODO_POWER_CREDITS_URL:          ${{ secrets.DODO_POWER_CREDITS_URL }}
           DODO_CUSTOMER_PORTAL_URL:        ${{ secrets.DODO_CUSTOMER_PORTAL_URL }}
-          FAL_API_KEY:                     ${{ secrets.FAL_API_KEY }}
-          GEMINI_API_KEY:                  ${{ secrets.GEMINI_API_KEY }}
-          SYNCSO_API_KEY:                  ${{ secrets.SYNCSO_API_KEY }}
-          CARTESIA_API_KEY:                ${{ secrets.CARTESIA_API_KEY }}
-          ELEVENLABS_API_KEY:              ${{ secrets.ELEVENLABS_API_KEY }}
-          DEEPSEEK_API_KEY:                ${{ secrets.DEEPSEEK_API_KEY }}
           UMAMI_WEBSITE_ID:                ${{ secrets.UMAMI_WEBSITE_ID }}
           SUPABASE_URL:                    ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY:               ${{ secrets.SUPABASE_ANON_KEY }}
@@ -72,10 +88,6 @@ jobs:
 
       - name: Build and package
         env:
-          FAL_API_KEY:                     ${{ secrets.FAL_API_KEY }}
-          GEMINI_API_KEY:                  ${{ secrets.GEMINI_API_KEY }}
-          SYNCSO_API_KEY:                  ${{ secrets.SYNCSO_API_KEY }}
-          DEEPSEEK_API_KEY:                ${{ secrets.DEEPSEEK_API_KEY }}
           UMAMI_WEBSITE_ID:                ${{ secrets.UMAMI_WEBSITE_ID }}
           DODO_STARTER_CREDITS_URL:        ${{ secrets.DODO_STARTER_CREDITS_URL }}
           DODO_STANDARD_CREDITS_URL:       ${{ secrets.DODO_STANDARD_CREDITS_URL }}
@@ -107,6 +119,12 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Use the release tag as the app version
+        # The updater compares this number, so it has to match the tag.
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
 
       - name: Download Ollama binary (macOS)
         # Pin version here when upgrading Ollama: https://github.com/ollama/ollama/releases
@@ -154,7 +172,6 @@ jobs:
       - name: Write runtime config
         env:
           LICENSE_HMAC_SECRET:             ${{ secrets.LICENSE_HMAC_SECRET }}
-          DODO_API_KEY:                    ${{ secrets.DODO_API_KEY }}
           DODO_PRO_CHECKOUT_URL:           ${{ secrets.DODO_PRO_CHECKOUT_URL }}
           DODO_STUDIO_CHECKOUT_URL:        ${{ secrets.DODO_STUDIO_CHECKOUT_URL }}
           DODO_PRO_ANNUAL_CHECKOUT_URL:    ${{ secrets.DODO_PRO_ANNUAL_CHECKOUT_URL }}
@@ -163,12 +180,6 @@ jobs:
           DODO_STANDARD_CREDITS_URL:       ${{ secrets.DODO_STANDARD_CREDITS_URL }}
           DODO_POWER_CREDITS_URL:          ${{ secrets.DODO_POWER_CREDITS_URL }}
           DODO_CUSTOMER_PORTAL_URL:        ${{ secrets.DODO_CUSTOMER_PORTAL_URL }}
-          FAL_API_KEY:                     ${{ secrets.FAL_API_KEY }}
-          GEMINI_API_KEY:                  ${{ secrets.GEMINI_API_KEY }}
-          SYNCSO_API_KEY:                  ${{ secrets.SYNCSO_API_KEY }}
-          CARTESIA_API_KEY:                ${{ secrets.CARTESIA_API_KEY }}
-          ELEVENLABS_API_KEY:              ${{ secrets.ELEVENLABS_API_KEY }}
-          DEEPSEEK_API_KEY:                ${{ secrets.DEEPSEEK_API_KEY }}
           UMAMI_WEBSITE_ID:                ${{ secrets.UMAMI_WEBSITE_ID }}
           SUPABASE_URL:                    ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY:               ${{ secrets.SUPABASE_ANON_KEY }}
@@ -182,10 +193,6 @@ jobs:
           APPLE_TEAM_ID:                   ${{ secrets.APPLE_TEAM_ID }}
           CSC_KEYCHAIN:                    ${{ runner.temp }}/app-signing.keychain-db
           CSC_KEY_PASSWORD:                ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          FAL_API_KEY:                     ${{ secrets.FAL_API_KEY }}
-          GEMINI_API_KEY:                  ${{ secrets.GEMINI_API_KEY }}
-          SYNCSO_API_KEY:                  ${{ secrets.SYNCSO_API_KEY }}
-          DEEPSEEK_API_KEY:                ${{ secrets.DEEPSEEK_API_KEY }}
           UMAMI_WEBSITE_ID:                ${{ secrets.UMAMI_WEBSITE_ID }}
           DODO_STARTER_CREDITS_URL:        ${{ secrets.DODO_STARTER_CREDITS_URL }}
           DODO_STANDARD_CREDITS_URL:       ${{ secrets.DODO_STANDARD_CREDITS_URL }}
@@ -200,6 +207,7 @@ jobs:
           name: macos-release
           path: |
             release/*.dmg
+            release/*.zip
             release/latest-mac.yml
           if-no-files-found: warn
 
@@ -221,6 +229,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Use the release tag as the app version
+        # The updater compares this number, so it has to match the tag.
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+
       - name: Create placeholder Ollama dirs (Linux build skips Ollama)
         run: mkdir -p resources/ollama/win resources/ollama/mac resources/bin
 
@@ -238,7 +252,6 @@ jobs:
       - name: Write runtime config
         env:
           LICENSE_HMAC_SECRET:             ${{ secrets.LICENSE_HMAC_SECRET }}
-          DODO_API_KEY:                    ${{ secrets.DODO_API_KEY }}
           DODO_PRO_CHECKOUT_URL:           ${{ secrets.DODO_PRO_CHECKOUT_URL }}
           DODO_STUDIO_CHECKOUT_URL:        ${{ secrets.DODO_STUDIO_CHECKOUT_URL }}
           DODO_PRO_ANNUAL_CHECKOUT_URL:    ${{ secrets.DODO_PRO_ANNUAL_CHECKOUT_URL }}
@@ -247,12 +260,6 @@ jobs:
           DODO_STANDARD_CREDITS_URL:       ${{ secrets.DODO_STANDARD_CREDITS_URL }}
           DODO_POWER_CREDITS_URL:          ${{ secrets.DODO_POWER_CREDITS_URL }}
           DODO_CUSTOMER_PORTAL_URL:        ${{ secrets.DODO_CUSTOMER_PORTAL_URL }}
-          FAL_API_KEY:                     ${{ secrets.FAL_API_KEY }}
-          GEMINI_API_KEY:                  ${{ secrets.GEMINI_API_KEY }}
-          SYNCSO_API_KEY:                  ${{ secrets.SYNCSO_API_KEY }}
-          CARTESIA_API_KEY:                ${{ secrets.CARTESIA_API_KEY }}
-          ELEVENLABS_API_KEY:              ${{ secrets.ELEVENLABS_API_KEY }}
-          DEEPSEEK_API_KEY:                ${{ secrets.DEEPSEEK_API_KEY }}
           UMAMI_WEBSITE_ID:                ${{ secrets.UMAMI_WEBSITE_ID }}
           SUPABASE_URL:                    ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY:               ${{ secrets.SUPABASE_ANON_KEY }}
@@ -260,10 +267,6 @@ jobs:
 
       - name: Build and package
         env:
-          FAL_API_KEY:                     ${{ secrets.FAL_API_KEY }}
-          GEMINI_API_KEY:                  ${{ secrets.GEMINI_API_KEY }}
-          SYNCSO_API_KEY:                  ${{ secrets.SYNCSO_API_KEY }}
-          DEEPSEEK_API_KEY:                ${{ secrets.DEEPSEEK_API_KEY }}
           UMAMI_WEBSITE_ID:                ${{ secrets.UMAMI_WEBSITE_ID }}
           DODO_STARTER_CREDITS_URL:        ${{ secrets.DODO_STARTER_CREDITS_URL }}
           DODO_STANDARD_CREDITS_URL:       ${{ secrets.DODO_STANDARD_CREDITS_URL }}
@@ -327,7 +330,7 @@ jobs:
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [build-windows, build-macos, build-linux, smoke-test]
+    needs: [test, build-windows, build-macos, build-linux, smoke-test]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
@@ -356,6 +359,7 @@ jobs:
           files: |
             release/*.exe
             release/*.dmg
+            release/*.zip
             release/*.AppImage
             release/*.deb
             release/latest.yml

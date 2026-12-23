@@ -1,27 +1,20 @@
 /**
- * Phase 15 — VoiceStudio (edge-tts)
+ * Gives a panel a spoken line.
  *
- * Modal for generating character dialogue audio via edge-tts.
- *
- * Flow:
- *   1. Auto-check if edge-tts is installed — show install prompt if not
- *   2. Featured voices grid — 11 curated profiles (multilingual)
- *   3. "Browse all voices" expands the full ~320-voice catalogue with
- *      search, language filter, gender filter, and live preview
- *   4. Select voice → write dialogue → Generate → WAV output
- *   Studio only: Voice cloning panel
- *
- * Pro: all library voices. Studio: custom cloning. Community: upgrade gate.
+ * The online voices (edge-tts) are free but unofficial, so they can stop working at any
+ * time. When they do, the computer's built-in voices speak instead.
  */
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
-  X, Play, Pause, Download, Upload, Loader2, Mic, MicOff,
-  CheckCircle, AlertCircle, Lock, Volume2, RefreshCw, Globe, ChevronDown, ChevronUp, Search, Trash2,
+  X, Play, Pause, Download, Upload, Loader2, Mic,
+  CheckCircle, AlertCircle, Lock, Volume2, Globe, ChevronDown, ChevronUp, Search, Trash2,
 } from 'lucide-react';
 import { Character, Panel } from '../types';
-import { VoiceProfile, EdgeVoice, voiceService, EdgeTtsCheckResult } from '../services/VoiceService';
-import { lipSyncService } from '../services/LipSyncService';
+import { VoiceProfile, EdgeVoice, VoiceEngineStatus, voiceService } from '../services/VoiceService';
+import { lipSyncService, audioSeconds, fileUrl } from '../services/LipSyncService';
+import { licenseService, creditCost } from '../services/LicenseService';
+import { isCanceled } from '../services/CloudService';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -33,14 +26,18 @@ interface VoiceStudioProps {
   /** App-level lock — true when this panel's voice is generating (survives modal remount) */
   isVoiceGenerating?: boolean;
   onComplete: (wavPath: string, characterId: string | null) => void;
-  onLipSyncComplete: (videoUrl: string) => void;
-  onOpenSettings: () => void;
+  onLipSyncComplete: (videoData: string) => void;
+  onUpgrade: () => void;
   onClose: () => void;
   onVoiceGenerationStart?: (panelId: string) => void;
   onVoiceGenerationEnd?: (panelId: string) => void;
 }
 
-type InstallState = 'checking' | 'available' | 'not-installed' | 'installing' | 'failed';
+/** Languages a cloned voice can speak. */
+const CLONE_LANGUAGES: [string, string][] = [
+  ['en-US', 'English'], ['hi-IN', 'Hindi'], ['es-ES', 'Spanish'], ['fr-FR', 'French'], ['de-DE', 'German'],
+  ['pt-BR', 'Portuguese'], ['it-IT', 'Italian'], ['ja-JP', 'Japanese'], ['ko-KR', 'Korean'], ['zh-CN', 'Chinese'],
+];
 
 // ── Language grouping ─────────────────────────────────────────────────────────
 
@@ -190,13 +187,15 @@ export default function VoiceStudio({
   isVoiceGenerating = false,
   onComplete,
   onLipSyncComplete,
-  onOpenSettings,
+  onUpgrade,
   onClose,
   onVoiceGenerationStart,
   onVoiceGenerationEnd,
 }: VoiceStudioProps) {
-  const [installState, setInstallState] = useState<InstallState>('checking');
-  const [installProgress, setInstallProgress] = useState('');
+  const [engine, setEngine] = useState<VoiceEngineStatus | null>(null);
+  const [isInstalling, setIsInstalling] = useState(false);
+  const [installMessage, setInstallMessage] = useState('');
+  const [usedBuiltIn, setUsedBuiltIn] = useState(false);
 
   // Featured voices (from index.json)
   const [voices, setVoices] = useState<VoiceProfile[]>([]);
@@ -233,10 +232,10 @@ export default function VoiceStudio({
   const [isCloning, setIsCloning] = useState(false);
   const [cloneError, setCloneError] = useState<string | null>(null);
   const [cloneProvider, setCloneProvider] = useState<'cartesia' | 'elevenlabs' | null>(null);
-  const [cloneAvailable, setCloneAvailable] = useState(true);
+  const [cloneLanguage, setCloneLanguage] = useState('en-US');
 
   // Lip sync
-  const [lipSyncAvailable, setLipSyncAvailable] = useState(false);
+  const [voiceSeconds, setVoiceSeconds] = useState<number | null>(null);
   const [isGeneratingLipSync, setIsGeneratingLipSync] = useState(false);
   const [lipSyncProgress, setLipSyncProgress] = useState({ pct: 0, message: '' });
   const [lipSyncError, setLipSyncError] = useState<string | null>(null);
@@ -250,18 +249,19 @@ export default function VoiceStudio({
   // ── Boot ────────────────────────────────────────────────────────────────────
 
   useEffect(() => {
-    voiceService.checkCoquiTTS().then((res: EdgeTtsCheckResult) => {
-      setInstallState(res.available ? 'available' : 'not-installed');
-    });
-    lipSyncService.isAvailable().then(setLipSyncAvailable);
-    window.electronAPI?.checkVoiceCloneProviders?.().then((r: any) => {
-      setCloneProvider(r?.preferred ?? null);
-      setCloneAvailable(!!r?.preferred);
-    });
+    voiceService.checkEngine().then(setEngine);
+    window.electronAPI?.checkVoiceCloneProviders?.().then((r) => setCloneProvider(r?.preferred ?? null));
   }, []);
 
+  // Lip sync is charged by the second, so its price needs the length of the line
   useEffect(() => {
-    if (installState !== 'available') return;
+    let current = true;
+    setVoiceSeconds(null);
+    if (panel.voicePath) audioSeconds(panel.voicePath).then((seconds) => { if (current) setVoiceSeconds(seconds); });
+    return () => { current = false; };
+  }, [panel.voicePath]);
+
+  useEffect(() => {
     voiceService.getAvailableVoices().then(async (v) => {
       // Merge persisted custom voices
       const customResult = await window.electronAPI?.getCustomVoices?.();
@@ -276,7 +276,7 @@ export default function VoiceStudio({
         setActiveVoiceProfile(merged[0]);
       }
     });
-  }, [installState]);
+  }, []);
 
   // Load full catalogue when browser opens for the first time
   useEffect(() => {
@@ -309,15 +309,22 @@ export default function VoiceStudio({
   // ── Install ─────────────────────────────────────────────────────────────────
 
   const handleInstall = useCallback(async () => {
-    setInstallState('installing');
-    setInstallProgress('Starting install…');
-    const ok = await voiceService.installCoquiTTS((msg) => setInstallProgress(msg));
-    setInstallState(ok ? 'available' : 'failed');
+    setIsInstalling(true);
+    setInstallMessage('Starting…');
+    try {
+      await voiceService.installEngine(setInstallMessage);
+      setInstallMessage('');
+      setEngine(await voiceService.checkEngine());
+    } catch (err) {
+      setInstallMessage(err instanceof Error ? err.message : 'The online voices could not be installed');
+    } finally {
+      setIsInstalling(false);
+    }
   }, []);
 
   // ── Preview any edge-tts voice by name ─────────────────────────────────────
 
-  const handlePreviewEdgeVoice = useCallback(async (edgeVoice: string, trackingKey: string) => {
+  const handlePreviewEdgeVoice = useCallback(async (edgeVoice: string, trackingKey: string, gender?: string) => {
     if (previewingId === trackingKey) {
       previewAudioRef.current?.pause();
       setPreviewingId(null);
@@ -326,13 +333,17 @@ export default function VoiceStudio({
     previewAudioRef.current?.pause();
     setPreviewingId(trackingKey);
     try {
-      const path = await voiceService.previewVoice(edgeVoice);
-      const audio = new Audio(`file://${path}`);
+      const audio = new Audio(fileUrl(await voiceService.previewVoice(edgeVoice, gender)));
       previewAudioRef.current = audio;
       audio.onended = () => setPreviewingId(null);
-      audio.play();
-    } catch {
+      await audio.play();
+    } catch (err) {
       setPreviewingId(null);
+      // Pausing or picking another sample while one loads is not a problem
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setGenError(err instanceof Error ? err.message : 'This voice could not be played');
+        setGenState('error');
+      }
     }
   }, [previewingId]);
 
@@ -356,6 +367,10 @@ export default function VoiceStudio({
     setSelectedVoiceId(null); // deselect featured
     setActiveEdgeVoice(voice.name);
     setActiveVoiceLabel(voice.name);
+    setActiveVoiceProfile({
+      id: voice.name, name: voice.name, description: '', language: voice.locale, edgeVoice: voice.name,
+      gender: voice.gender.toLowerCase() === 'female' ? 'female' : 'male',
+    });
     requestAnimationFrame(() => { selectingRef.current = false; });
   }, []);
 
@@ -378,27 +393,17 @@ export default function VoiceStudio({
   // ── Generate ────────────────────────────────────────────────────────────────
 
   const handleGenerate = useCallback(async () => {
-    const canGenerate = dialogue.trim() && (activeEdgeVoice || (activeVoiceProfile?.elevenLabsVoiceId || activeVoiceProfile?.cartesiaVoiceId));
-    if (!canGenerate || isVoiceGenerating || generatingRef.current) return;
+    if (!dialogue.trim() || !activeVoiceProfile || isVoiceGenerating || generatingRef.current) return;
     generatingRef.current = true;
     setGenState('generating');
     setGenProgress(0);
     setGenError(null);
     onVoiceGenerationStart?.(panel.id);
 
-    const profile = activeVoiceProfile ?? {
-      id: 'dynamic', name: activeVoiceLabel, description: '', gender: 'male' as const,
-      language: '', edgeVoice: activeEdgeVoice ?? '',
-    };
-    const safeId = (activeEdgeVoice ?? activeVoiceProfile?.id ?? 'voice').replace(/[^a-z0-9_-]/gi, '-');
     try {
-      const wavPath = await voiceService.generateVoice(
-        dialogue.trim(),
-        safeId,
-        profile,
-        (pct) => setGenProgress(pct),
-      );
-      setGeneratedWavPath(wavPath);
+      const { path, builtIn } = await voiceService.generateVoice(dialogue.trim(), activeVoiceProfile, setGenProgress);
+      setGeneratedWavPath(path);
+      setUsedBuiltIn(builtIn);
       setGenState('done');
     } catch (err) {
       setGenError(err instanceof Error ? err.message : 'Generation failed');
@@ -407,7 +412,7 @@ export default function VoiceStudio({
       generatingRef.current = false;
       onVoiceGenerationEnd?.(panel.id);
     }
-  }, [activeEdgeVoice, activeVoiceProfile, activeVoiceLabel, dialogue, isVoiceGenerating, panel.id, onVoiceGenerationStart, onVoiceGenerationEnd]);
+  }, [activeVoiceProfile, dialogue, isVoiceGenerating, panel.id, onVoiceGenerationStart, onVoiceGenerationEnd]);
 
   // ── Playback ────────────────────────────────────────────────────────────────
 
@@ -418,20 +423,18 @@ export default function VoiceStudio({
       setIsPlayingResult(false);
       return;
     }
-    const audio = new Audio(`file://${generatedWavPath}`);
+    const audio = new Audio(fileUrl(generatedWavPath));
     audioRef.current = audio;
     audio.onended = () => setIsPlayingResult(false);
     audio.play();
     setIsPlayingResult(true);
   }, [generatedWavPath, isPlayingResult]);
 
-  const handleDownload = useCallback(() => {
+  const handleDownload = useCallback(async () => {
     if (!generatedWavPath) return;
-    const a = document.createElement('a');
-    a.href = `file://${generatedWavPath}`;
-    a.download = `voice_${activeEdgeVoice ?? 'output'}.wav`;
-    a.click();
-  }, [generatedWavPath, activeEdgeVoice]);
+    const result = await window.electronAPI!.exportAudio(generatedWavPath);
+    if (!result.success) { setGenError(result.error ?? 'The file could not be saved'); setGenState('error'); }
+  }, [generatedWavPath]);
 
   const handleConfirm = useCallback(() => {
     if (!generatedWavPath) return;
@@ -440,22 +443,25 @@ export default function VoiceStudio({
 
   // ── Lip sync ────────────────────────────────────────────────────────────────
 
+  const lipSyncCost = voiceSeconds !== null ? lipSyncService.cost(voiceSeconds) : null;
+  const lipSyncTooLong = voiceSeconds !== null && voiceSeconds > lipSyncService.maxSeconds;
+
   async function handleGenerateLipSync() {
-    if (!panel.voicePath || !panel.generatedImageData) return;
-    setLipSyncError(null);
-    setIsGeneratingLipSync(true);
-    const imageBase64 = panel.generatedImageData.replace(/^data:image\/[^;]+;base64,/, '');
-    const result = await lipSyncService.generateLipSync(
-      imageBase64,
-      panel.voicePath,
-      (pct, message) => setLipSyncProgress({ pct, message })
-    );
-    setIsGeneratingLipSync(false);
-    if (result?.error === 'insufficient_credits') {
-      setLipSyncError("Not enough credits for lip sync (16 credits needed). Top up or wait for next month's allocation.");
+    if (!panel.voicePath || !panel.generatedImageData || isGeneratingLipSync) return;
+    if (lipSyncCost !== null && !licenseService.hasCredits(lipSyncCost)) {
+      setLipSyncError(`This needs ${lipSyncCost} credits and you have ${licenseService.getRemainingCredits()}.`);
       return;
     }
-    if (result?.videoUrl) onLipSyncComplete(result.videoUrl);
+    setLipSyncError(null);
+    setLipSyncProgress({ pct: 0, message: 'Starting…' });
+    setIsGeneratingLipSync(true);
+    try {
+      onLipSyncComplete(await lipSyncService.generate(panel.generatedImageData, panel.voicePath, (pct, message) => setLipSyncProgress({ pct, message })));
+    } catch (err) {
+      if (!isCanceled(err)) setLipSyncError(err instanceof Error ? err.message : 'Lip sync failed');
+    } finally {
+      setIsGeneratingLipSync(false);
+    }
   }
 
   // ── Voice clone ─────────────────────────────────────────────────────────────
@@ -478,13 +484,13 @@ export default function VoiceStudio({
     setIsCloning(true);
     setCloneError(null);
     try {
-      const result = await voiceService.cloneVoice((cloneFile as any).path ?? cloneFile.name, cloneName.trim());
+      const result = await voiceService.cloneVoice(window.electronAPI?.getPathForFile(cloneFile) ?? '', cloneName.trim(), cloneLanguage.slice(0, 2));
       const profile: VoiceProfile = {
         id: `${result.provider}-${result.voiceId}`,
         name: result.name,
         description: '',
         gender: 'male',
-        language: 'en-US',
+        language: cloneLanguage,
         edgeVoice: '',
         isCustom: true,
         tier: 'studio',
@@ -492,7 +498,8 @@ export default function VoiceStudio({
         elevenLabsVoiceId: result.provider === 'elevenlabs' ? result.voiceId : undefined,
         cartesiaVoiceId:   result.provider === 'cartesia'   ? result.voiceId : undefined,
       };
-      await window.electronAPI?.saveCustomVoice?.({ voice: profile });
+      const saved = await window.electronAPI?.saveCustomVoice?.({ voice: profile });
+      if (!saved?.success) throw new Error(saved?.error ?? 'The voice was made but could not be saved');
       setVoices((prev) => [...prev, profile]);
       handleSelectProfile(profile);
       setCloneFile(null);
@@ -502,7 +509,7 @@ export default function VoiceStudio({
     } finally {
       setIsCloning(false);
     }
-  }, [cloneFile, cloneName, handleSelectProfile]);
+  }, [cloneFile, cloneName, cloneLanguage, handleSelectProfile]);
 
   const handleDeleteCustomVoice = useCallback(async (voiceId: string) => {
     await window.electronAPI?.deleteCustomVoice?.({ voiceId });
@@ -534,16 +541,19 @@ export default function VoiceStudio({
           <Lock className="w-10 h-10 text-imagginary-500/60 mx-auto mb-4" />
           <p className="text-base font-semibold text-gray-100 mb-2">Voice Studio — Pro Feature</p>
           <p className="text-sm text-gray-500 mb-6">
-            Generate character dialogue with 300+ multilingual voices.
-            Custom voice cloning available on Studio.
+            Give your characters a voice, with lip sync and 300+ voices in many languages.
+            Voice cloning is part of Studio.
           </p>
-          <button className="px-5 py-2.5 bg-imagginary-500 hover:bg-imagginary-400 text-black text-sm font-semibold rounded-lg transition-colors">
+          <button onClick={onUpgrade} className="px-5 py-2.5 bg-imagginary-500 hover:bg-imagginary-400 text-black text-sm font-semibold rounded-lg transition-colors">
             Upgrade to Pro — $19/month
           </button>
         </div>
       </div>
     );
   }
+
+  const featured = voices.filter((v) => !v.isCustom);
+  const isCloned = !!activeVoiceProfile?.isCustom;
 
   // ── Main UI ──────────────────────────────────────────────────────────────────
 
@@ -565,76 +575,51 @@ export default function VoiceStudio({
 
         <div className="flex-1 overflow-y-auto min-h-0">
 
-          {/* ── Checking ───────────────────────────────────────────────────── */}
-          {installState === 'checking' && (
-            <div className="flex flex-col items-center justify-center py-16 gap-3">
+          {engine === null ? (
+            <div className="flex items-center justify-center py-16">
               <Loader2 className="w-6 h-6 text-gray-500 animate-spin" />
-              <p className="text-sm text-gray-500">Checking edge-tts…</p>
             </div>
-          )}
-
-          {/* ── Not installed ───────────────────────────────────────────────── */}
-          {installState === 'not-installed' && (
-            <div className="flex flex-col items-center justify-center py-16 gap-4 px-6">
-              <MicOff className="w-10 h-10 text-gray-600" />
-              <p className="text-sm font-semibold text-gray-200">edge-tts not installed</p>
-              <p className="text-xs text-gray-500 text-center max-w-sm">
-                Voice generation uses Microsoft Edge TTS (~5 MB). Works on any Python version — no GPU required.
-              </p>
-              <button
-                onClick={handleInstall}
-                className="px-5 py-2.5 bg-imagginary-600 hover:bg-imagginary-500 text-black text-sm font-semibold rounded-lg transition-colors"
-              >
-                Install edge-tts
-              </button>
-            </div>
-          )}
-
-          {/* ── Installing ─────────────────────────────────────────────────── */}
-          {installState === 'installing' && (
-            <div className="flex flex-col items-center justify-center py-16 gap-4 px-8">
-              <Loader2 className="w-6 h-6 text-imagginary-400 animate-spin" />
-              <p className="text-sm font-medium text-gray-200">Installing edge-tts…</p>
-              <p className="text-xs text-gray-500 font-mono text-center max-w-md">{installProgress}</p>
-            </div>
-          )}
-
-          {/* ── Install failed ─────────────────────────────────────────────── */}
-          {installState === 'failed' && (
-            <div className="flex flex-col items-center justify-center py-16 gap-4 px-6">
-              <AlertCircle className="w-8 h-8 text-red-500" />
-              <p className="text-sm font-semibold text-gray-200">Install failed</p>
-              <p className="text-xs text-gray-500 text-center max-w-sm">
-                Run{' '}
-                <code className="font-mono bg-gray-800 px-1.5 py-0.5 rounded text-gray-300">pip install edge-tts</code>
-                {' '}then reopen Voice Studio.
-              </p>
-              <button onClick={handleInstall} className="flex items-center gap-1.5 text-xs text-imagginary-400 hover:text-imagginary-300">
-                <RefreshCw className="w-3 h-3" /> Try again
-              </button>
-            </div>
-          )}
-
-          {/* ── Main UI ────────────────────────────────────────────────────── */}
-          {installState === 'available' && (
+          ) : (
             <div className="p-5 space-y-5">
+
+              {/* ── Online voices missing or out of date ── */}
+              {!engine.online && (
+                <div className="flex items-center gap-3 rounded-lg border border-gray-800 bg-gray-900/50 px-4 py-3">
+                  <Globe className="w-4 h-4 text-gray-500 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs text-gray-300">
+                      Your computer's built-in voices will speak.{' '}
+                      {engine.needsUpdate ? 'The online voices need an update.' : 'Add 300+ online voices for free (about 5 MB).'}
+                    </p>
+                    {installMessage && <p className="text-[10px] text-gray-500 mt-0.5 break-words">{installMessage}</p>}
+                  </div>
+                  <button
+                    onClick={handleInstall}
+                    disabled={isInstalling}
+                    className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 disabled:opacity-50 transition-colors"
+                  >
+                    {isInstalling && <Loader2 className="w-3 h-3 animate-spin" />}
+                    {engine.needsUpdate ? 'Update' : 'Add voices'}
+                  </button>
+                </div>
+              )}
 
               {/* ── Featured Voices ─────────────────────────────────────────── */}
               <div>
                 <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2.5">Featured Voices</p>
-                {voices.length === 0 ? (
+                {featured.length === 0 ? (
                   <div className="flex items-center justify-center py-8">
                     <Loader2 className="w-5 h-5 text-gray-600 animate-spin" />
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                    {voices.map((v) => (
+                    {featured.map((v) => (
                       <VoiceCard
                         key={v.id}
                         profile={v}
                         selected={selectedVoiceId === v.id}
                         onSelect={() => handleSelectProfile(v)}
-                        onPreview={() => handlePreviewEdgeVoice(v.edgeVoice, v.id)}
+                        onPreview={() => handlePreviewEdgeVoice(v.edgeVoice, v.id, v.gender)}
                         isPreviewing={previewingId === v.id}
                       />
                     ))}
@@ -643,7 +628,7 @@ export default function VoiceStudio({
               </div>
 
               {/* ── Browse All Voices ───────────────────────────────────────── */}
-              <div className="rounded-lg border border-gray-800 bg-gray-900/30 overflow-hidden">
+              {engine.online && <div className="rounded-lg border border-gray-800 bg-gray-900/30 overflow-hidden">
                 <button
                   onClick={() => setShowBrowser((b) => !b)}
                   className="w-full flex items-center justify-between px-4 py-3 text-xs font-semibold text-gray-400 hover:text-gray-200 transition-colors"
@@ -708,7 +693,7 @@ export default function VoiceStudio({
                             isSelected={activeEdgeVoice === v.name}
                             isPreviewing={previewingId === v.name}
                             onSelect={() => handleSelectBrowserVoice(v)}
-                            onPreview={() => handlePreviewEdgeVoice(v.name, v.name)}
+                            onPreview={() => handlePreviewEdgeVoice(v.name, v.name, v.gender.toLowerCase())}
                           />
                         ))}
                       </div>
@@ -718,7 +703,7 @@ export default function VoiceStudio({
                     </p>
                   </div>
                 )}
-              </div>
+              </div>}
 
               {/* ── Dialogue ────────────────────────────────────────────────── */}
               <div className="space-y-3">
@@ -751,16 +736,17 @@ export default function VoiceStudio({
                 <div className="flex items-center gap-3">
                   <button
                     onClick={handleGenerate}
-                    disabled={!(dialogue.trim() && (activeEdgeVoice || (activeVoiceProfile?.elevenLabsVoiceId || activeVoiceProfile?.cartesiaVoiceId))) || isVoiceGenerating || genState === 'generating'}
+                    disabled={!dialogue.trim() || !activeVoiceProfile || isVoiceGenerating || genState === 'generating'}
                     className="flex items-center gap-2 px-4 py-2 bg-imagginary-600 hover:bg-imagginary-500 text-black text-xs font-semibold rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {genState === 'generating'
                       ? <><Loader2 className="w-3 h-3 animate-spin" /> Generating…</>
                       : <><Volume2 className="w-3 h-3" /> Generate Voice</>}
                   </button>
-                  {activeEdgeVoice && (
+                  {activeVoiceProfile && (
                     <p className="text-[10px] text-gray-600">
                       Using: <span className="text-gray-400">{activeVoiceLabel}</span>
+                      {isCloned && activeVoiceProfile.provider !== 'elevenlabs' && dialogue.trim() && ` · credits: ${creditCost('voice', dialogue.trim().length / 150)}`}
                     </p>
                   )}
                 </div>
@@ -780,7 +766,9 @@ export default function VoiceStudio({
                 <div className="rounded-lg border border-gray-700 bg-gray-900 p-4 space-y-3">
                   <div className="flex items-center gap-2">
                     <CheckCircle className="w-4 h-4 text-green-400" />
-                    <p className="text-xs font-semibold text-gray-200">Voice generated</p>
+                    <p className="text-xs font-semibold text-gray-200">
+                      {usedBuiltIn && engine.online ? 'Done, with a built-in voice: the online voices did not answer' : 'Voice generated'}
+                    </p>
                   </div>
                   <p className="text-[10px] text-gray-600 font-mono truncate">{generatedWavPath}</p>
                   <div className="flex items-center gap-2">
@@ -788,10 +776,10 @@ export default function VoiceStudio({
                       {isPlayingResult ? <><Pause className="w-3 h-3" /> Pause</> : <><Play className="w-3 h-3" /> Play</>}
                     </button>
                     <button onClick={handleDownload} className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs text-gray-300 hover:text-white bg-gray-800 hover:bg-gray-700 transition-colors">
-                      <Download className="w-3 h-3" /> Download WAV
+                      <Download className="w-3 h-3" /> Save a copy
                     </button>
                     <button onClick={handleConfirm} className="ml-auto flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-semibold bg-imagginary-600 hover:bg-imagginary-500 text-black transition-colors">
-                      <CheckCircle className="w-3 h-3" /> Save to Panel
+                      <CheckCircle className="w-3 h-3" /> {panel.voicePath === generatedWavPath ? 'On the panel' : 'Use on this panel'}
                     </button>
                   </div>
                 </div>
@@ -842,11 +830,11 @@ export default function VoiceStudio({
                   ) : (
                     <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3">
                       <p className="text-amber-400 text-[10px]">
-                        Voice cloning is not yet configured for this build. Contact support.
+                        Add your ElevenLabs key in Settings to clone voices with this build.
                       </p>
                     </div>
                   )}
-                  <p className="text-[10px] text-gray-600">Upload a clear audio sample — 1 minute minimum, 5+ minutes for best quality.</p>
+                  <p className="text-[10px] text-gray-600">Upload a clear recording of one person speaking, without music. {cloneProvider === 'elevenlabs' ? 'One minute or more works best.' : 'The first 30 seconds are used.'}</p>
                   <input ref={cloneInputRef} type="file" accept=".mp3,.wav,.m4a,.ogg,audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/x-m4a" className="hidden" onChange={(e) => setCloneFile(e.target.files?.[0] ?? null)} />
                   <div className="flex items-center gap-2">
                     <button
@@ -865,9 +853,17 @@ export default function VoiceStudio({
                           placeholder="Voice name…"
                           className="flex-1 bg-gray-800 border border-gray-700 focus:border-imagginary-500 rounded px-2.5 py-1.5 text-xs text-gray-200 placeholder-gray-600 outline-none"
                         />
+                        <select
+                          value={cloneLanguage}
+                          onChange={(e) => setCloneLanguage(e.target.value)}
+                          title="The language this voice speaks"
+                          className="bg-gray-800 border border-gray-700 rounded px-2 py-1.5 text-xs text-gray-300 outline-none focus:border-imagginary-500"
+                        >
+                          {CLONE_LANGUAGES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+                        </select>
                         <button
                           onClick={handleClone}
-                          disabled={!cloneName.trim() || isCloning || !cloneAvailable}
+                          disabled={!cloneName.trim() || isCloning || !cloneProvider}
                           className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-violet-700 hover:bg-violet-600 text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                         >
                           {isCloning ? <Loader2 className="w-3 h-3 animate-spin" /> : <Mic className="w-3 h-3" />}
@@ -876,50 +872,36 @@ export default function VoiceStudio({
                       </>
                     )}
                   </div>
-                  <p className="text-[10px] text-gray-600">MP3, WAV, M4A or OGG · Max 10MB · 1+ minute recommended for best quality</p>
-                  <p className="text-[10px] text-gray-600">
-                    Voice is processed and stored securely via ElevenLabs. Only you can access your cloned voice.
-                  </p>
+                  <p className="text-[10px] text-gray-600">MP3, WAV, M4A or OGG · up to 10 MB · only clone a voice you have permission to use</p>
                   {cloneError && <p className="text-[10px] text-red-400">{cloneError}</p>}
                 </div>
               )}
 
-              {/* ── Lip Sync ─────────────────────────────────────────────────── */}
-              {panel.voicePath ? (
-                lipSyncAvailable ? (
-                  <div className="space-y-2">
-                    <p className="text-xs font-semibold text-gray-400">Lip Sync</p>
-                    {isGeneratingLipSync ? (
-                      <div className="flex items-center gap-2 text-xs text-gray-400">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        {lipSyncProgress.message}
-                      </div>
-                    ) : panel.lipSyncPath ? (
-                      <div className="space-y-1.5">
-                        <p className="text-[10px] text-green-500">Lip sync ready</p>
-                        <button onClick={handleGenerateLipSync} className="text-[10px] text-gray-600 hover:text-gray-400 transition-colors">Regenerate</button>
-                      </div>
-                    ) : (
-                      <>
-                        <button onClick={handleGenerateLipSync} className="w-full py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs rounded transition-colors">
-                          Generate Lip Sync
-                        </button>
-                        {lipSyncError && <p className="text-[10px] text-red-400 mt-1">{lipSyncError}</p>}
-                      </>
-                    )}
-                  </div>
+              {/* ── Lip sync ── */}
+              <div className="rounded-lg border border-gray-800 bg-gray-900/30 p-4 space-y-2">
+                <p className="text-xs font-semibold text-gray-400">Lip sync</p>
+                {!panel.voicePath ? (
+                  <p className="text-[10px] text-gray-600">Put a voice on this panel first. Then its character can speak the line.</p>
+                ) : isGeneratingLipSync ? (
+                  <>
+                    <ProgressBar pct={lipSyncProgress.pct} label={lipSyncProgress.message} />
+                    <button onClick={() => window.electronAPI?.cancelCloud()} className="text-[10px] text-gray-500 hover:text-gray-300 underline">Stop</button>
+                  </>
                 ) : (
-                  <div className="rounded-lg border border-dashed border-gray-800 bg-gray-900/30 p-4 text-center space-y-2">
-                    <p className="text-xs font-semibold text-gray-500">Lip Sync</p>
-                    <p className="text-[10px] text-gray-600">Add your Sync.so API key in Settings to enable lip sync.</p>
-                    <button onClick={onOpenSettings} className="text-[10px] text-imagginary-500 hover:text-imagginary-400 transition-colors">Open Settings →</button>
-                  </div>
-                )
-              ) : (
-                <div className="rounded-lg border border-dashed border-gray-800 bg-gray-900/30 p-4 text-center">
-                  <p className="text-[10px] text-gray-700">Generate voice first to enable lip sync.</p>
-                </div>
-              )}
+                  <>
+                    {panel.lipSyncPath && <p className="text-[10px] text-green-500">Lip sync ready. It is used in motion comics.</p>}
+                    <button
+                      onClick={handleGenerateLipSync}
+                      disabled={!panel.generatedImageData || lipSyncTooLong}
+                      className="w-full py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {panel.lipSyncPath ? 'Make it again' : 'Make the character speak'}{lipSyncCost !== null && ` · ${lipSyncCost} credits`}
+                    </button>
+                    {lipSyncTooLong && <p className="text-[10px] text-amber-400">This line is longer than {lipSyncService.maxSeconds} seconds. Split it over two panels.</p>}
+                    {lipSyncError && <p className="text-[10px] text-red-400">{lipSyncError}</p>}
+                  </>
+                )}
+              </div>
 
             </div>
           )}

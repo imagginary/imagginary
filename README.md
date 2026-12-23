@@ -2,7 +2,7 @@
 
 **Local-first AI storyboard generator for filmmakers, screenwriters, and anyone with a story to tell.**
 
-Type a shot. Get a cinematic storyboard panel in under 60 seconds. Free, open source, runs entirely on your machine.
+Type a shot. Get a cinematic storyboard panel in under 60 seconds. Free and open source. It runs on your own machine, or in the cloud with Pro.
 
 ![Imagginary hero panels](https://imagginary.com/og-image.png)
 
@@ -14,7 +14,7 @@ Every great film began as a vision no one else could see. Imagginary gives that 
 
 Describe a shot in plain language. Imagginary understands cinema — Dutch angle, rack focus, chiaroscuro, golden hour — and renders a professional storyboard panel in seconds. Chain panels into a sequence. Import a screenplay. Export an animatic. Pitch your film before you have cast anyone.
 
-No cloud subscription. No API keys. No prompting expertise. Everything runs on your machine.
+No subscription needed. No API keys. No prompting expertise. The free app runs everything on your machine.
 
 ---
 
@@ -33,21 +33,28 @@ Define a character once. Their costume, silhouette, and appearance stay consiste
 Paste a screenplay excerpt. Imagginary reads every scene, generates panels automatically, and sequences them into a complete storyboard.
 
 **Style Vault**
-Lock a visual aesthetic across your entire project. Film Noir Ink. Studio Ghibli Watercolour. Comic Book Bold. Every panel belongs to the same film.
+Lock a visual aesthetic across your entire project. Film Noir. Graphic Novel. Animation Keyframe. Every panel belongs to the same film.
 
 **Animatic Export**
 Panels assembled into a playable MP4 with timing. Pitch it before you have cast anyone.
 
-**Local. Always.**
-Runs via Ollama and ComfyUI on your hardware. Your screenplay, your characters, your vision — none of it passes through a server. Not because we promise it. Because the architecture makes it impossible.
+**Local by default**
+The free app runs via Ollama and ComfyUI on your hardware. Your screenplay, your characters, your vision — none of it passes through a server.
+
+### Pro and Studio
+
+Pro and Studio draw in the cloud, so they need no local models and no graphics card. Shots, scripts and pictures are then sent to our server and the AI providers behind it.
+
+- **Pro** — 1,400 credits a month: region edits, poses, motion clips, video transfer, voices with lip sync, PDF, FCPXML and motion comic export
+- **Studio** — 6,000 credits a month: everything in Pro, plus your own trained styles, cloned voices, broadcast resolution and shared projects
+
+A panel costs 1 credit and a motion clip 12. Unused credits roll over for up to 2 months, and credits come back when a job fails. All prices are in [`pricing.ts`](supabase/functions/_shared/pricing.ts).
 
 ---
 
 ## Download
 
-**[Download for Mac (Apple Silicon)](https://github.com/imagginary/imagginary/releases/download/v1.0.1/Imagginary-1.0.0-arm64.dmg)**
-
-Windows and Linux AppImage coming soon.
+**[Download the latest version](https://github.com/imagginary/imagginary/releases/latest)** for Mac (Apple Silicon), Windows or Linux.
 
 ---
 
@@ -55,14 +62,16 @@ Windows and Linux AppImage coming soon.
 
 ### Requirements
 
-- Mac with Apple Silicon (M1, M2, or M3)
+For drawing on your own machine (Pro and Studio need none of this):
+
+- Mac with Apple Silicon
 - macOS 13 or later
 - 16GB RAM minimum, 32GB recommended
 - 10GB free disk space (for models)
 
 ### Install
 
-1. Download `Imagginary-1.0.0-arm64.dmg`
+1. Download the `.dmg` file
 2. Drag Imagginary to your Applications folder
 3. Open Imagginary
 
@@ -86,7 +95,7 @@ This takes 5-10 minutes on first launch. After that, the app opens in seconds.
 
 ### Prerequisites
 
-- Node.js 18 or later
+- Node.js 24 or later (the tests run TypeScript files directly)
 - npm
 - Ollama installed and running
 - ComfyUI installed at `~/ComfyUI` with DreamShaper 8
@@ -107,6 +116,13 @@ npm run dev
 
 This starts webpack in watch mode and opens the Electron app pointing to localhost:3000.
 
+```bash
+npm run typecheck   # types
+npm test            # server, credits, webhooks and app client, with stand-in providers
+npm run credits     # what each feature costs and what each plan earns
+npm run compare-models   # draws the same shots with several models, on your own Fal.ai key
+```
+
 ### Build
 
 ```bash
@@ -126,8 +142,6 @@ resources/ollama/mac/ollama
 chmod +x resources/ollama/mac/ollama
 npm run dist
 ```
-
-See `SETUP.md` for details.
 
 ### ffmpeg binary (for Animatic export)
 
@@ -172,11 +186,9 @@ The entire application is MIT licensed:
 - Intelligence Layer (Ollama integration + Film Dictionary)
 - Generation pipeline (ComfyUI integration)
 
-**What is not open source** (proprietary Pro/Studio features, not yet built):
-- Style LoRA library
-- Cloud infrastructure
-- Brand LoRA training pipeline
-- Custom voice cloning
+- Cloud backend for Pro and Studio (`supabase/`)
+
+The app holds no provider keys. They live only in the backend. To run your own, apply the files in `supabase/migrations`, set the secrets listed in `.github/workflows/deploy-supabase.yml`, deploy the functions and put your `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`.
 
 ---
 
@@ -218,9 +230,9 @@ Open an issue describing the creator outcome you want, not the technical impleme
 | Phase | Feature | Status |
 |---|---|---|
 | 0-8 | Core app, panel engine, Film Dictionary, Character Studio, Animatic, Script Reader, Style Vault | Done |
-| 6 | Motion layer (Wan 2.2) | Code complete, validation pending |
-| 9 | InstantMesh character turntable | Scaffolded |
-| 10 | Cloud generation bridge (Pro) | Not started |
+| 6 | Motion layer: cloud clips, video transfer, motion library | Done |
+| 6 | Motion on your own computer (Wan 2.2, 24 GB graphics card) | Experimental |
+| 10 | Cloud generation (Pro and Studio) | Done |
 | 14 | Bundled one-click installer | Done |
 
 ---

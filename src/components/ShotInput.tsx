@@ -15,6 +15,8 @@ export interface ShotConstraints {
 }
 
 interface ShotInputProps {
+  /** Pro and Studio read and draw shots in the cloud, so the local engines are optional. */
+  isPro?: boolean;
   value: string;
   onChange: (value: string) => void;
   onGenerate: () => void;
@@ -66,6 +68,7 @@ export default function ShotInput({
   disabled,
   estimatedSeconds,
   onUpgradeClick,
+  isPro = false,
 }: ShotInputProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -84,9 +87,9 @@ export default function ShotInput({
 
   const constraintsSet = shotType || angle || mood;
 
-  const comfyOffline  = serviceStatus.comfyui === 'disconnected' || serviceStatus.comfyui === 'error';
-  const ollamaOffline = serviceStatus.ollama  === 'disconnected' || serviceStatus.ollama  === 'error';
-  const canGenerate   = !isGenerating && !disabled && !ollamaOffline && value.trim().length > 0;
+  const comfyOffline  = !isPro && (serviceStatus.comfyui === 'disconnected' || serviceStatus.comfyui === 'error');
+  const ollamaOffline = !isPro && (serviceStatus.ollama  === 'disconnected' || serviceStatus.ollama  === 'error');
+  const canGenerate   = !isGenerating && !disabled && !ollamaOffline && !comfyOffline && value.trim().length > 0;
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key === 'Enter' && canGenerate) onGenerate();
@@ -104,7 +107,7 @@ export default function ShotInput({
       {comfyOffline && !ollamaOffline && (
         <div className="flex items-center gap-2 mb-3 px-3 py-2 bg-imagginary-950/30 border border-imagginary-800/30 rounded text-xs text-imagginary-500">
           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-          ComfyUI offline — prompts will be parsed but images queued until ComfyUI is running.
+          ComfyUI is not running. Start it to draw panels on this computer, or use Pro to draw in the cloud.
         </div>
       )}
 
@@ -123,7 +126,7 @@ export default function ShotInput({
           onClick={onGenerate}
           disabled={!canGenerate}
           className="flex items-center gap-2 px-5 py-3 bg-imagginary-600 hover:bg-imagginary-500 disabled:bg-gray-800 disabled:text-gray-600 text-black font-semibold text-sm rounded-lg transition-colors"
-          title={ollamaOffline ? 'Ollama required' : comfyOffline ? 'ComfyUI offline — will queue' : 'Generate panel (Enter)'}
+          title={ollamaOffline ? 'Ollama required' : comfyOffline ? 'ComfyUI is not running' : 'Generate panel (Enter)'}
         >
           {isGenerating ? (
             <>

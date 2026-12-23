@@ -93,23 +93,23 @@ class SharedStudioService {
     return this.client;
   }
 
-  /** Strip large binary fields before broadcasting to stay within Supabase Realtime's
-   *  32KB per-message limit (free tier). Only base64 data blobs are stripped.
-   *  Path/URL strings (voicePath, lipSyncPath) are kept so collaborators know that
-   *  voice and lip-sync assets exist for a panel, even if they can't access the files. */
-  private stripBinaryFields(project: Project): Project {
+  /**
+   * Pictures, clips and voices stay on the computer that made them: they do not fit in
+   * a broadcast message (32 KB on Supabase's free plan), and a file path means nothing on
+   * another computer. Only the script, prompts and layout are shared.
+   */
+  private stripMedia(project: Project): Project {
     return {
       ...project,
-      panels: project.panels.map(panel => ({
+      filePath: null,
+      panels: project.panels.map((panel) => ({
         ...panel,
-        generatedImageData: undefined,  // base64 PNG — large
-        motionClipData: undefined,      // base64 video — large
-        poseClipData: undefined,        // base64 video — large
-        lipSyncData: undefined,         // base64 video — large
-        editHistory: [],                // array of base64 strings — large
-        revisions: [],                  // cross-session history — potentially large
-        // voicePath:   kept — absolute file path string, tiny
-        // lipSyncPath: kept — URL/path string, tiny
+        generatedImageData: null, generatedImagePath: null,
+        motionClipData: null, motionClipPath: null,
+        poseClipData: null, poseClipPath: null,
+        lipSyncData: null, lipSyncPath: null,
+        voicePath: null,
+        editHistory: [], revisions: [],
       })),
     };
   }
@@ -165,7 +165,7 @@ class SharedStudioService {
           type: 'state_response',
           userId: this.userId,
           targetUserId: payload.userId,
-          project: this.stripBinaryFields(liveProject),
+          project: this.stripMedia(liveProject),
         },
       });
     });
@@ -180,7 +180,7 @@ class SharedStudioService {
     });
 
     this.channel.on('presence', { event: 'join' }, ({ newPresences }) => {
-      (newPresences as Array<{ userId: string; userName: string }>).forEach((p) => {
+      (newPresences as unknown as Array<{ userId: string; userName: string }>).forEach((p) => {
         if (p.userId !== this.userId) {
           onEvent({ type: 'user_joined', userId: p.userId, userName: p.userName });
         }
@@ -188,7 +188,7 @@ class SharedStudioService {
     });
 
     this.channel.on('presence', { event: 'leave' }, ({ leftPresences }) => {
-      (leftPresences as Array<{ userId: string }>).forEach((p) => {
+      (leftPresences as unknown as Array<{ userId: string }>).forEach((p) => {
         onEvent({ type: 'user_left', userId: p.userId });
       });
     });
@@ -237,7 +237,7 @@ class SharedStudioService {
     await this.channel.send({
       type: 'broadcast',
       event: 'project_update',
-      payload: { project: this.stripBinaryFields(project), userId: this.userId },
+      payload: { project: this.stripMedia(project), userId: this.userId },
     });
   }
 
@@ -263,7 +263,7 @@ class SharedStudioService {
     this.projectId = null;
     this.onEventCallback = null;
     this._reconnectProjectId = null;
-    this._reconnectCurrentProject = null;
+    this._reconnectGetCurrentProject = null;
     this.connectionStatus = 'disconnected';
   }
 

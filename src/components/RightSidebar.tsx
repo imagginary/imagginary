@@ -55,7 +55,8 @@ function SelectField({
       <option value="" disabled>
         {placeholder}
       </option>
-      {options.map((opt) => (
+      {/* The reader sometimes uses its own words. Show them instead of the wrong option. */}
+      {(value && !options.includes(value) ? [value, ...options] : options).map((opt) => (
         <option key={opt} value={opt}>
           {opt}
         </option>

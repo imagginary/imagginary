@@ -47,6 +47,9 @@ interface Props {
   onComplete: (params: WelcomeCompleteParams) => void;
   isDismissible?: boolean;
   onDismiss?: () => void;
+  /** Pro and Studio work without the local engines. */
+  isPro?: boolean;
+  onActivateLicense?: () => void;
 }
 
 function ServiceRow({ label, status, statusText }: { label: string; status: string; statusText?: string }) {
@@ -65,7 +68,7 @@ function ServiceRow({ label, status, statusText }: { label: string; status: stri
   );
 }
 
-export default function WelcomeFlow({ serviceStatus, servicesAutoStarted = false, comfyuiInstallMessage = '', onRefreshServices, onComplete, isDismissible = false, onDismiss }: Props) {
+export default function WelcomeFlow({ serviceStatus, servicesAutoStarted = false, comfyuiInstallMessage = '', onRefreshServices, onComplete, isDismissible = false, onDismiss, isPro = false, onActivateLicense }: Props) {
   // Skip step 1 (service setup) entirely when the main process auto-started services.
   const [step, setStep] = useState(servicesAutoStarted ? 2 : 1);
   const [projectType, setProjectType] = useState<ProjectType | null>(null);
@@ -93,11 +96,11 @@ export default function WelcomeFlow({ serviceStatus, servicesAutoStarted = false
   // (covers manual-start and the case where autoStarted races with service polling)
   useEffect(() => {
     if (step !== 1 || autoAdvancedRef.current) return;
-    if (serviceStatus.ollama === 'connected' && serviceStatus.comfyui === 'connected') {
+    if (isPro || (serviceStatus.ollama === 'connected' && serviceStatus.comfyui === 'connected')) {
       autoAdvancedRef.current = true;
       setTimeout(() => setStep(2), 800);
     }
-  }, [serviceStatus, step]);
+  }, [serviceStatus, step, isPro]);
 
   // Mirror serviceStatus into a ref so the polling interval can read it without being recreated
   const serviceStatusRef = useRef(serviceStatus);
@@ -116,7 +119,7 @@ export default function WelcomeFlow({ serviceStatus, servicesAutoStarted = false
     return () => clearInterval(interval);
   }, [servicesAutoStarted]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const bothReady = serviceStatus.ollama === 'connected' && serviceStatus.comfyui === 'connected';
+  const bothReady = isPro || (serviceStatus.ollama === 'connected' && serviceStatus.comfyui === 'connected');
 
   function handleComplete() {
     if (!projectType || !shotDescription.trim()) return;
@@ -256,6 +259,10 @@ export default function WelcomeFlow({ serviceStatus, servicesAutoStarted = false
                   </div>
                 </>
               )}
+              <div className="flex justify-center gap-4 text-xs text-gray-500">
+                <button onClick={onActivateLicense} className="underline hover:text-gray-300">I have a Pro or Studio key</button>
+                <button onClick={onDismiss} className="underline hover:text-gray-300">Set this up later</button>
+              </div>
             </div>
           )}
 

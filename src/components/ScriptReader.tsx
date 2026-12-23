@@ -8,8 +8,10 @@ type ReaderState = 'input' | 'parsing' | 'preview' | 'generating';
 
 interface ScriptReaderProps {
   characters: Character[];
-  isOllamaConnected: boolean;
+  canRead: boolean;
   onGenerate: (shots: ScriptShot[], onProgress: (current: number, total: number) => void) => Promise<void>;
+  /** Stops the panels that are still to be drawn. */
+  onStop: () => void;
   onClose: () => void;
 }
 
@@ -28,8 +30,9 @@ The suspect's hands tighten on the table edge.`;
 
 export default function ScriptReader({
   characters,
-  isOllamaConnected,
+  canRead,
   onGenerate,
+  onStop,
   onClose,
 }: ScriptReaderProps) {
   const [readerState, setReaderState] = useState<ReaderState>('input');
@@ -171,12 +174,18 @@ export default function ScriptReader({
         {confirmClose && (
           <div className="flex items-center gap-3 px-5 py-3 bg-yellow-950/60 border-b border-yellow-800/40 text-xs text-yellow-200 shrink-0">
             <AlertCircle className="w-4 h-4 text-yellow-400 shrink-0" />
-            <span className="flex-1">Generation is in progress. Close? Panels will continue generating in the background.</span>
+            <span className="flex-1">Panels are still being drawn. Stop here, or close this window and let them finish?</span>
             <button
               onClick={confirmAndClose}
               className="px-2.5 py-1 rounded bg-yellow-600 hover:bg-yellow-500 text-black font-semibold transition-colors"
             >
-              Close
+              Let them finish
+            </button>
+            <button
+              onClick={() => { onStop(); confirmAndClose(); }}
+              className="px-2.5 py-1 rounded hover:bg-gray-700 text-gray-300 transition-colors"
+            >
+              Stop
             </button>
             <button
               onClick={() => setConfirmClose(false)}
@@ -301,9 +310,9 @@ export default function ScriptReader({
             {(readerState === 'input' || readerState === 'parsing') && (
               <button
                 onClick={handleParseScript}
-                disabled={!scriptText.trim() || readerState === 'parsing' || !isOllamaConnected}
+                disabled={!scriptText.trim() || readerState === 'parsing' || !canRead}
                 className="flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-semibold bg-imagginary-500 hover:bg-imagginary-400 text-black transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
-                title={!isOllamaConnected ? 'Ollama must be running to parse scripts' : undefined}
+                title={!canRead ? 'Ollama must be running to parse scripts' : undefined}
               >
                 {readerState === 'parsing' ? (
                   <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Parsing…</>

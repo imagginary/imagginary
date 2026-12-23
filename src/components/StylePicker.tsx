@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { X, Palette, Lock, Plus, Trash2 } from 'lucide-react';
 import { StyleProfile } from '../types';
 import {
-  PRO_STYLE_UNAVAILABLE_MESSAGE,
+  PRO_STYLE_MESSAGE,
   STYLE_CHANGE_WARNING,
 } from '../data/StyleVault';
 import { ASPECT_RATIOS, DEFAULT_ASPECT_RATIO_ID } from '../data/AspectRatios';
@@ -46,12 +46,12 @@ export default function StylePicker({
   function handleCardClick(style: StyleProfile) {
     if (style.trainingStatus && style.trainingStatus !== 'complete') return;
     setSelected(style);
-    setProMessage(style.tier === 'pro' ? PRO_STYLE_UNAVAILABLE_MESSAGE : null);
+    setProMessage(style.tier === 'pro' && !licenseService.isPro() ? PRO_STYLE_MESSAGE : null);
   }
 
   function handleApply() {
-    if (selected.tier === 'pro' && !licenseService.isPro() && !licenseService.isStudio()) {
-      setProMessage(PRO_STYLE_UNAVAILABLE_MESSAGE);
+    if (selected.tier === 'pro' && !licenseService.isPro()) {
+      setProMessage(PRO_STYLE_MESSAGE);
       return;
     }
     onApply(selected);
@@ -108,9 +108,6 @@ export default function StylePicker({
           <div>
             <div className="flex items-center gap-2 mb-2.5">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-600">Pro</p>
-              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-imagginary-500/20 text-imagginary-400 border border-imagginary-500/30 uppercase tracking-wider">
-                Coming soon
-              </span>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               {pro.map((style) => (
@@ -119,7 +116,7 @@ export default function StylePicker({
                   style={style}
                   isActive={selected.id === style.id}
                   onClick={() => handleCardClick(style)}
-                  isPro
+                  isLocked={!licenseService.isPro()}
                 />
               ))}
             </div>
@@ -226,7 +223,7 @@ export default function StylePicker({
             </button>
             <button
               onClick={handleApply}
-              disabled={selected?.tier === 'pro' && !licenseService.isPro() && !licenseService.isStudio()}
+              disabled={selected?.tier === 'pro' && !licenseService.isPro()}
               className="px-4 py-1.5 rounded text-xs font-semibold bg-imagginary-500 hover:bg-imagginary-400 text-black transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-imagginary-500"
             >
               Apply
@@ -241,7 +238,7 @@ export default function StylePicker({
 function StyleCard({
   style,
   isActive,
-  isPro = false,
+  isLocked = false,
   onClick,
   showDelete = false,
   isDeleting = false,
@@ -249,14 +246,13 @@ function StyleCard({
 }: {
   style: StyleProfile;
   isActive: boolean;
-  isPro?: boolean;
+  isLocked?: boolean;
   onClick: () => void;
   showDelete?: boolean;
   isDeleting?: boolean;
   onDelete?: () => void;
 }) {
   const isTraining = style.trainingStatus && style.trainingStatus !== 'complete';
-  const isUnreachable = isPro || (isTraining && style.trainingStatus !== 'failed');
 
   return (
     <div className="relative group">
@@ -273,7 +269,7 @@ function StyleCard({
           <span className={`text-xs font-semibold ${isActive ? 'text-imagginary-400' : 'text-gray-200'}`}>
             {style.name}
           </span>
-          {isPro && <Lock className="w-3 h-3 text-imagginary-500/60 shrink-0 mt-0.5" />}
+          {isLocked && <Lock className="w-3 h-3 text-imagginary-500/60 shrink-0 mt-0.5" />}
         </div>
         <p className="text-[10px] text-gray-500 leading-snug">{style.description}</p>
 

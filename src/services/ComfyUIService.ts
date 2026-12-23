@@ -3,7 +3,10 @@ import { AspectRatio } from '../data/AspectRatios';
 import { characterLibraryService } from './CharacterLibraryService';
 import { settingsService } from './SettingsService';
 import { telemetryService } from './TelemetryService';
-import { licenseService, CREDIT_COSTS } from './LicenseService';
+import { licenseService, creditCost } from './LicenseService';
+import { CloudFeatureError, runCloudMedia, isCanceled } from './CloudService';
+import type { ProgressFn } from './CloudService';
+import { MAX_REFERENCES } from '../../supabase/functions/_shared/pricing';
 import { getComfyUIUrl } from '../config/services';
 
 // In packaged Electron the renderer runs from file:// (null origin) and ComfyUI rejects
@@ -48,8 +51,8 @@ const CHARACTER_NEGATIVE_PROMPT =
 
 // ── Inpainting tuning — adjust here if quality needs improvement ──────────────
 const INPAINT_STEPS = 28;           // Higher than panel gen for better blending
-const INPAINT_DENOISE = 0.85;       // High enough to regenerate large regions cleanly
-const INPAINT_MASK_GROW = 6;        // Pixels to expand mask for softer edges
+const INPAINT_DENOISE = 0.95;       // Redraws the region, but keeps its light and colours as a guide
+const INPAINT_MASK_GROW = 8;        // Pixels to expand mask for softer edges
 const INPAINT_NEGATIVE_SUFFIX =
   ', seam, border, edge artifact, blurry transition, mismatched lighting, inconsistent style';
 
@@ -64,6 +67,8 @@ function getStyleSuffix(prompt: StructuredPrompt): string {
 
   return COLOR_KEYWORDS.test(searchText) ? STYLE_SUFFIX_COLOR : STYLE_SUFFIX_BW;
 }
+
+export type MotionEngine = 'standard' | 'premium' | 'veo';
 
 export interface ComfyUIStatus {
   connected: boolean;
@@ -87,7 +92,7 @@ interface HistoryEntry {
     images?: HistoryOutputFile[];
     gifs?: HistoryOutputFile[];   // VHS_VideoCombine uses this key
   }>;
-  status: { completed: boolean; status_str: string };
+  status: { completed: boolean; status_str: string; messages?: [string, { exception_message?: string; node_type?: string }][] };
 }
 
 export class ComfyUIService {
@@ -154,8 +159,8 @@ export class ComfyUIService {
         if (!this.defaultCheckpoint || userChoice) {
           const preferred =
             userChoice ??
-            ((licenseService.isPro() || licenseService.isStudio()) ? checkpoints.find((c) => /realvisxl/i.test(c)) : undefined) ??
-            ((licenseService.isPro() || licenseService.isStudio()) ? checkpoints.find((c) => /absolutereality/i.test(c)) : undefined) ??
+            (licenseService.isPro() ? checkpoints.find((c) => /realvisxl/i.test(c)) : undefined) ??
+            (licenseService.isPro() ? checkpoints.find((c) => /absolutereality/i.test(c)) : undefined) ??
             checkpoints.find((c) => /dreamshaper/i.test(c)) ??
             checkpoints.find((c) => /v1-5|stable-diffusion|sd15|realism|artistic/i.test(c));
           this.defaultCheckpoint = preferred ?? checkpoints[0];
@@ -295,15 +300,15 @@ export class ComfyUIService {
       workflow['10'] = {
         class_type: 'IPAdapterUnifiedLoader',
         inputs: {
-          model: [checkpointNode, 0],
+          model: modelSource,
           preset: 'PLUS (high strength)',
         },
       };
       workflow['11'] = {
         class_type: 'IPAdapterAdvanced',
         inputs: {
-          model: [checkpointNode, 0],
-          ipadapter: ['10', 0],
+          model: ['10', 0],
+          ipadapter: ['10', 1],
           image: ['12', 0],
           weight: 0.6,
           weight_type: 'linear',
@@ -393,52 +398,63 @@ export class ComfyUIService {
     return `(${prompt.subject}:1.4), ${rest}`;
   }
 
+  /** True when a local engine is running, so a failed cloud job can fall back to it. */
+  private async isLocalReady(): Promise<boolean> {
+    return (await this.checkConnection()).availableModels.length > 0;
+  }
+
+  /**
+   * Runs `cloud` for Pro and Studio and falls back to `local` when the cloud job fails.
+   * If no local engine is running, the user sees the real cloud error instead.
+   */
+  private async cloudOrLocal(cost: number, cloud: () => Promise<string>, local: () => Promise<string>, onProgress?: ProgressFn): Promise<string> {
+    if (!licenseService.isPro()) return local();
+    let reason = `You need ${cost} credit${cost === 1 ? '' : 's'} for this and have ${licenseService.getRemainingCredits()}.`;
+    if (licenseService.hasCredits(cost)) {
+      try {
+        return await cloud();
+      } catch (err) {
+        if (isCanceled(err)) throw err;
+        reason = err instanceof Error ? err.message : 'The cloud job failed.';
+      }
+    }
+    if (!(await this.isLocalReady())) throw new Error(reason);
+    console.warn('[cloud] using the local engine instead:', reason);
+    onProgress?.(5, `${reason} Using your local engine…`);
+    return local();
+  }
+
   async generateImage(
     prompt: StructuredPrompt,
     aspectRatio: AspectRatio,
-    onProgress?: (progress: number, message: string) => void,
+    onProgress?: ProgressFn,
     characterIds: string[] = [],
     style?: StyleProfile,
     shotAngle: string = ''
   ): Promise<string> {
-    // Pro/Studio: automatically route to FLUX.1 Schnell via Fal.ai when credits available.
-    // No manual toggle — cloud routing is transparent and always falls back to local on failure.
-    if (licenseService.isPro() || licenseService.isStudio()) {
-      if (licenseService.hasCredits(CREDIT_COSTS.panelCloud)) {
-        onProgress?.(5, 'Generating with FLUX.1 Schnell…');
-        let positivePrompt = this.buildPositivePrompt(prompt);
-        if (characterIds && characterIds.length > 0) {
-          const characterDescriptions = characterIds
-            .map(id => characterLibraryService.get(id)?.description)
-            .filter(Boolean)
-            .join(', ');
-          if (characterDescriptions) {
-            positivePrompt = `(solo, ${characterDescriptions}:1.2), ${positivePrompt}`;
-          }
-        }
-        // Inject trigger word for custom styles — LoRA weights can't run server-side
-        // but the trigger word still carries semantic signal
-        if (style?.isCustom && style?.promptSuffix) {
-          positivePrompt = `${positivePrompt}, ${style.promptSuffix}`;
-        }
-        const result = await window.electronAPI!.falFluxSchnell({
-          prompt: positivePrompt,
-          width: aspectRatio.width,
-          height: aspectRatio.height,
-        });
-        if (result?.base64 && !result.error) {
-          // Credits were deducted atomically in the main process. Sync the renderer
-          // cache so the UI reflects the correct balance without waiting for a restart.
-          await licenseService.refreshBalanceFromStore();
-          telemetryService.track('panel_generated_cloud', { provider: 'flux_schnell' });
-          onProgress?.(100, 'Done');
-          return `data:image/png;base64,${result.base64}`;
-        }
-        // Flux failed — fall through to local silently
-        onProgress?.(5, 'Cloud unavailable — using local…');
-      }
-    }
-    return this.generateImageLocal(prompt, aspectRatio, onProgress, characterIds, style, shotAngle);
+    const { width, height } = aspectRatio;
+    const characters = characterIds.map((id) => characterLibraryService.get(id)).filter((c): c is NonNullable<typeof c> => !!c);
+    const descriptions = characters.map((c) => `${c.name}: ${c.description}`).join('; ');
+    const text = this.buildPositivePrompt(prompt, descriptions || null, style?.promptSuffix);
+    const references = characters
+      .map((c) => characterLibraryService.getBestAngleReference(c.id, shotAngle))
+      .filter((r): r is string => !!r)
+      .slice(0, MAX_REFERENCES);
+
+    // A trained style needs its own model, which cannot also take reference pictures.
+    // Characters are then described in words.
+    const withReferences = references.length > 0 && !style?.loraUrl;
+    const cost = creditCost(withReferences ? 'character_panel' : 'panel');
+
+    return this.cloudOrLocal(cost, async () => {
+      onProgress?.(5, 'Drawing in the cloud…');
+      const image = withReferences
+        ? await runCloudMedia('cloud-character-panel', (api) => api.cloudCharacterPanel({ prompt: text, width, height, references }), onProgress)
+        : await runCloudMedia('cloud-panel', (api) => api.cloudPanel({ prompt: text, width, height, loraUrl: style?.loraUrl, loraScale: style?.loraStrength }), onProgress);
+      telemetryService.track('panel_generated_cloud', { characters: withReferences });
+      onProgress?.(100, 'Done');
+      return image;
+    }, () => this.generateImageLocal(prompt, aspectRatio, onProgress, characterIds, style, shotAngle), onProgress);
   }
 
   private async generateImageLocal(
@@ -462,8 +478,8 @@ export class ComfyUIService {
       });
       if (!loraPresent) {
         throw new Error(
-          `The style "${style.name}" was trained on a different machine and isn't available here. ` +
-          `Ask the project owner to share the trained style file, or select a different style for this panel.`
+          `The trained style "${style.name}" is drawn in the cloud and can't run on the local engine. ` +
+          'Check your credits and connection, or pick another style for this panel.'
         );
       }
     }
@@ -513,31 +529,6 @@ export class ComfyUIService {
       console.log('[IPAdapter] Node not available — using prompt-only generation');
     }
 
-    // If IPAdapter not installed locally → use cloud IPAdapter via main process (if credits remain).
-    if (!hasIPAdapter && referenceImageFilename) {
-      if (licenseService.hasCredits(CREDIT_COSTS.characterPanel)) {
-        try {
-          const positivePrompt = this.buildPositivePrompt(prompt, characterDescription, style?.promptSuffix);
-          // Pre-fetch reference image from ComfyUI here in renderer (localhost — no secret needed)
-          const refData = await this.getUploadedImageData(referenceImageFilename);
-          if (refData) {
-            const result = await window.electronAPI!.falIPAdapter({
-              prompt: positivePrompt,
-              faceImageData: refData,
-            });
-            if (result?.base64 && !result.error) {
-              // Credits were deducted atomically in the main process. Sync the renderer
-              // cache so the UI reflects the correct balance without waiting for a restart.
-              await licenseService.refreshBalanceFromStore();
-              return `data:image/png;base64,${result.base64}`;
-            }
-          }
-        } catch {
-          // Fall through to local generation without IPAdapter
-        }
-      }
-    }
-
     // Resolve LoRA filename — silently skips if not installed (expected for Pro placeholders)
     let resolvedLora: string | null = null;
     if (style?.loraName) {
@@ -553,69 +544,51 @@ export class ComfyUIService {
 
     onProgress?.(5, 'Sending prompt to ComfyUI...');
 
-    const submitRes = await fetch(`${await getComfyBaseUrl()}/prompt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: workflow,
-        client_id: this.clientId,
-      }),
-    });
-
-    if (!submitRes.ok) {
-      throw new Error('Panel generation failed. Please try again.');
-    }
-
-    const submitData = await submitRes.json() as PromptResponse;
-    const promptId = submitData.prompt_id;
-
+    const promptId = await this.queueWorkflow(workflow);
     onProgress?.(10, 'Queued — waiting for generation...');
-
     return this.pollForCompletion(promptId, onProgress);
   }
 
 
   /** Generate a clean front-facing character portrait for the identity system */
-  async generateCharacterReference(
-    description: string,
-    onProgress?: (progress: number, message: string) => void
-  ): Promise<string> {
-    if (!this.defaultCheckpoint) {
-      await this.getAvailableCheckpoints();
-    }
+  async generateCharacterReference(description: string, onProgress?: ProgressFn): Promise<string> {
+    return this.cloudOrLocal(creditCost('panel'), async () => {
+      onProgress?.(5, 'Drawing the portrait in the cloud…');
+      const prompt = `Character design reference: ${description}. Full body, facing the camera, plain white background, even flat lighting, clean storyboard linework, one person only`;
+      return runCloudMedia('cloud-panel', (api) => api.cloudPanel({ prompt, width: 896, height: 1024 }), onProgress);
+    }, async () => {
+      if (!this.defaultCheckpoint) await this.getAvailableCheckpoints();
+      onProgress?.(5, 'Generating character reference...');
+      return this.runImageWorkflow(this.buildCharacterWorkflow(description), onProgress);
+    }, onProgress);
+  }
 
-    const workflow = this.buildCharacterWorkflow(description);
-    onProgress?.(5, 'Generating character reference...');
+  /** Sends a workflow to ComfyUI and waits for its picture. Throws ComfyUI's own reason if it refuses. */
+  async runImageWorkflow(workflow: object, onProgress?: ProgressFn): Promise<string> {
+    return this.pollForCompletion(await this.queueWorkflow(workflow), onProgress);
+  }
 
-    const submitRes = await fetch(`${await getComfyBaseUrl()}/prompt`, {
+  private async queueWorkflow(workflow: object): Promise<string> {
+    const res = await fetch(`${await getComfyBaseUrl()}/prompt`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt: workflow, client_id: this.clientId }),
     });
+    if (res.ok) return (await res.json() as PromptResponse).prompt_id;
 
-    if (!submitRes.ok) {
-      throw new Error('Character reference generation failed. Please try again.');
-    }
-
-    const { prompt_id } = await submitRes.json() as PromptResponse;
-    onProgress?.(10, 'Queued...');
-    return this.pollForCompletion(prompt_id, onProgress);
+    const body = await res.json().catch(() => null) as { error?: { message?: string }; node_errors?: Record<string, { errors?: { message: string; details?: string }[] }> } | null;
+    console.error('[ComfyUI] workflow refused:', res.status, JSON.stringify(body));
+    const detail = Object.values(body?.node_errors ?? {}).flatMap((n) => n.errors ?? []).map((e) => [e.message, e.details].filter(Boolean).join(': '))[0];
+    throw new Error(`ComfyUI could not start this job: ${detail ?? body?.error?.message ?? `error ${res.status}`}`);
   }
 
-  private async getUploadedImageData(filename: string): Promise<string | null> {
-    try {
-      const url = `${await getComfyBaseUrl()}/view?filename=${encodeURIComponent(filename)}&type=input&subfolder=`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
-      if (!res.ok) return null;
-      const blob = await res.blob();
-      return await blobToBase64(blob);
-    } catch {
-      return null;
-    }
+  /** The best installed SD 1.5 model, which the pose ControlNet needs. */
+  async getSd15Checkpoint(): Promise<string | null> {
+    const all = (await this.getAvailableCheckpoints()).filter((c) => !SDXL_MODEL.test(c));
+    return all.find((c) => /dreamshaper/i.test(c)) ?? all[0] ?? null;
   }
 
-
-  private async uploadImageToComfyUI(base64Data: string, filename: string): Promise<string> {
+  async uploadImageToComfyUI(base64Data: string, filename: string): Promise<string> {
     const base64 = base64Data.replace(/^data:image\/[^;]+;base64,/, '');
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
@@ -645,6 +618,7 @@ export class ComfyUIService {
     maskName: string,
     editDescription: string,
     characterDescription: string | null = null,
+    styleSuffix = '',
     seedOverride?: number
   ): object {
     const checkpoint = this.defaultCheckpoint ?? 'v1-5-pruned-emaonly.ckpt';
@@ -653,9 +627,11 @@ export class ComfyUIService {
     const kCfg       = isSDXL ? 5  : 7;
     const kSampler   = isSDXL ? 'dpmpp_2m' : 'euler';
     const kScheduler = isSDXL ? 'karras'   : 'normal';
-    const positive = characterDescription
-      ? `(solo, ${characterDescription}:1.2), (${editDescription}:1.4), ${STYLE_SUFFIX_BW}`
-      : `(${editDescription}:1.4), ${STYLE_SUFFIX_BW}`;
+    const positive = [
+      characterDescription ? `(solo, ${characterDescription}:1.2)` : '',
+      `(${editDescription}:1.4)`,
+      styleSuffix,
+    ].filter(Boolean).join(', ');
 
     return {
       '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: checkpoint } },
@@ -664,10 +640,9 @@ export class ComfyUIService {
       '4': { class_type: 'LoadImage', inputs: { image: imageName } },
       '5': { class_type: 'LoadImage', inputs: { image: maskName } },
       '6': { class_type: 'ImageToMask', inputs: { image: ['5', 0], channel: 'red' } },
-      '7': {
-        class_type: 'VAEEncodeForInpaint',
-        inputs: { pixels: ['4', 0], vae: ['1', 2], mask: ['6', 0], grow_mask_by: INPAINT_MASK_GROW },
-      },
+      '11': { class_type: 'GrowMask', inputs: { mask: ['6', 0], expand: INPAINT_MASK_GROW, tapered_corners: true } },
+      '12': { class_type: 'VAEEncode', inputs: { pixels: ['4', 0], vae: ['1', 2] } },
+      '7': { class_type: 'SetLatentNoiseMask', inputs: { samples: ['12', 0], mask: ['11', 0] } },
       '8': {
         class_type: 'KSampler',
         inputs: {
@@ -684,7 +659,12 @@ export class ComfyUIService {
         },
       },
       '9': { class_type: 'VAEDecode', inputs: { samples: ['8', 0], vae: ['1', 2] } },
-      '10': { class_type: 'SaveImage', inputs: { filename_prefix: 'imagginary_inpaint', images: ['9', 0] } },
+      // Put the redrawn region back on the original, so nothing outside the mask changes.
+      '15': { class_type: 'MaskToImage', inputs: { mask: ['11', 0] } },
+      '16': { class_type: 'ImageBlur', inputs: { image: ['15', 0], blur_radius: INPAINT_MASK_GROW, sigma: INPAINT_MASK_GROW / 2 } },
+      '13': { class_type: 'ImageToMask', inputs: { image: ['16', 0], channel: 'red' } },
+      '14': { class_type: 'ImageCompositeMasked', inputs: { destination: ['4', 0], source: ['9', 0], x: 0, y: 0, resize_source: true, mask: ['13', 0] } },
+      '10': { class_type: 'SaveImage', inputs: { filename_prefix: 'imagginary_inpaint', images: ['14', 0] } },
     };
   }
 
@@ -692,54 +672,28 @@ export class ComfyUIService {
     imageData: string,
     maskData: string,
     editDescription: string,
-    onProgress?: (progress: number, message: string) => void,
-    characterIds: string[] = []
+    onProgress?: ProgressFn,
+    characterIds: string[] = [],
+    style?: StyleProfile
   ): Promise<string> {
-    // Pro/Studio tier — use FLUX.1 Fill via Fal.ai (main-process proxy) if credits remain.
-    if (licenseService.isPro() || licenseService.isStudio()) {
-      {
-        if (!licenseService.hasCredits(CREDIT_COSTS.inpaint)) {
-          onProgress?.(0, 'Insufficient credits — using local generation');
-        } else {
-          const rawImage = imageData.replace(/^data:image\/[^;]+;base64,/, '');
-          const rawMask  = maskData.replace(/^data:image\/[^;]+;base64,/, '');
-          onProgress?.(10, 'Sending to FLUX.1 Fill…');
-          const result = await window.electronAPI!.falFluxFill({
-            imageBase64: rawImage,
-            maskBase64:  rawMask,
-            prompt:      editDescription,
-            steps:       20,
-            strength:    0.75,
-          });
-          if (result?.base64 && !result.error) {
-            // Credits were deducted atomically in the main process. Sync the renderer
-            // cache so the UI reflects the correct balance without waiting for a restart.
-            await licenseService.refreshBalanceFromStore();
-            onProgress?.(100, 'Done');
-            telemetryService.track('inpaint_flux_fill');
-            return `data:image/png;base64,${result.base64}`;
-          }
-          // null means Fal.ai failed — fall through to local DreamShaper
-          onProgress?.(0, 'Cloud inpainting failed — using local model…');
-        }
-      }
-    }
+    return this.cloudOrLocal(creditCost('inpaint'), async () => {
+      const prompt = style?.promptSuffix ? `${editDescription}, ${style.promptSuffix}` : editDescription;
+      const image = await runCloudMedia('cloud-inpaint', (api) => api.cloudInpaint({ imageData, maskData, prompt }), onProgress);
+      telemetryService.track('inpaint_cloud');
+      return image;
+    }, () => this.inpaintLocal(imageData, maskData, editDescription, onProgress, characterIds, style), onProgress);
+  }
 
-    // Community fallback — DreamShaper with tuning improvements
-    if (!this.defaultCheckpoint) {
-      await this.getAvailableCheckpoints();
-    }
-
-    let characterDescription: string | null = null;
-    if (characterIds.length > 0) {
-      for (const cid of characterIds) {
-        const character = characterLibraryService.get(cid);
-        if (character?.description) {
-          characterDescription = character.description;
-          break;
-        }
-      }
-    }
+  private async inpaintLocal(
+    imageData: string,
+    maskData: string,
+    editDescription: string,
+    onProgress?: ProgressFn,
+    characterIds: string[] = [],
+    style?: StyleProfile
+  ): Promise<string> {
+    if (!this.defaultCheckpoint) await this.getAvailableCheckpoints();
+    const characterDescription = characterIds.map((id) => characterLibraryService.get(id)?.description).find(Boolean) ?? null;
 
     onProgress?.(5, 'Uploading images to ComfyUI...');
     const ts = Date.now();
@@ -748,23 +702,9 @@ export class ComfyUIService {
       this.uploadImageToComfyUI(maskData, `imagginary_inpaint_mask_${ts}.png`),
     ]);
 
-    const workflow = this.buildInpaintWorkflow(imageName, maskName, editDescription, characterDescription);
-
-    onProgress?.(10, 'Sending inpaint job to ComfyUI...');
-
-    const submitRes = await fetch(`${await getComfyBaseUrl()}/prompt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: workflow, client_id: this.clientId }),
-    });
-
-    if (!submitRes.ok) {
-      throw new Error('Edit failed. Please try again.');
-    }
-
-    const { prompt_id } = await submitRes.json() as PromptResponse;
-    onProgress?.(15, 'Queued — waiting for inpainting...');
-    return this.pollForCompletion(prompt_id, onProgress);
+    const workflow = this.buildInpaintWorkflow(imageName, maskName, editDescription, characterDescription, style?.promptSuffix ?? '');
+    onProgress?.(10, 'Redrawing the region…');
+    return this.runImageWorkflow(workflow, onProgress);
   }
 
 
@@ -983,103 +923,18 @@ export class ComfyUIService {
     };
   }
 
-  async animatePanelSeedance(
-    imageData: string,
-    motionPrompt: string,
-    onProgress?: (progress: number, message: string) => void
-  ): Promise<string> {
-    if (!licenseService.hasCredits(CREDIT_COSTS.motionClip)) {
-      throw new Error('Insufficient credits for Seedance motion generation');
-    }
-    let cleanupProgress: (() => void) | null = null;
-    if (window.electronAPI?.onCloudProgress) {
-      cleanupProgress = window.electronAPI!.onCloudProgress(
-        (data: { handler: string; pct: number; msg: string }) => {
-          if (data.handler === 'fal-seedance') onProgress?.(data.pct, data.msg);
-        }
-      );
-    }
-    try {
-      const result = await (window.electronAPI as any).falSeedance({
-        imageData,
-        prompt: motionPrompt,
-      });
-      if (result?.error) throw new Error(result.error);
-      if (!result?.base64 || result.base64.length < 1000) {
-        throw new Error('Seedance returned invalid video data');
-      }
-      await licenseService.refreshBalanceFromStore();
-      telemetryService.track('motion_generated_cloud', { provider: 'seedance' });
-      return result.base64;
-    } finally {
-      cleanupProgress?.();
-      (window.electronAPI as any)?.cancelFalVideo?.();
-    }
-  }
-
-  async animatePanelSeedance2(
-    imageData: string,
-    motionPrompt: string,
-    onProgress?: (progress: number, message: string) => void
-  ): Promise<string> {
-    if (!licenseService.hasCredits(CREDIT_COSTS.motionClipPremium2)) {
-      throw new Error('Insufficient credits for Seedance 2.0 motion generation');
-    }
-    let cleanupProgress: (() => void) | null = null;
-    if (window.electronAPI?.onCloudProgress) {
-      cleanupProgress = window.electronAPI!.onCloudProgress(
-        (data: { handler: string; pct: number; msg: string }) => {
-          if (data.handler === 'fal-seedance-2') onProgress?.(data.pct, data.msg);
-        }
-      );
-    }
-    try {
-      const result = await (window.electronAPI as any).falSeedance2({
-        imageData,
-        prompt: motionPrompt,
-      });
-      if (result?.error) throw new Error(result.error);
-      if (!result?.base64 || result.base64.length < 1000) {
-        throw new Error('Seedance 2.0 returned invalid video data');
-      }
-      await licenseService.refreshBalanceFromStore();
-      telemetryService.track('motion_generated_cloud', { provider: 'seedance2' });
-      return result.base64;
-    } finally {
-      cleanupProgress?.();
-      (window.electronAPI as any)?.cancelFalVideo?.();
-    }
-  }
-
-  async animatePanelVeo(
-    imageData: string,
-    motionPrompt: string,
-    onProgress?: (progress: number, message: string) => void
-  ): Promise<string> {
-    // Veo is BYOK — no platform credit check; billed to user's own account
-    let cleanupProgress: (() => void) | null = null;
-    if (window.electronAPI?.onCloudProgress) {
-      cleanupProgress = window.electronAPI!.onCloudProgress(
-        (data: { handler: string; pct: number; msg: string }) => {
-          if (data.handler === 'fal-veo') onProgress?.(data.pct, data.msg);
-        }
-      );
-    }
-    try {
-      const result = await (window.electronAPI as any).falVeo({
-        imageData,
-        prompt: motionPrompt,
-      });
-      if (result?.error) throw new Error(result.error);
-      if (!result?.base64 || result.base64.length < 1000) {
-        throw new Error('Veo returned invalid video data');
-      }
-      telemetryService.track('motion_generated_cloud', { provider: 'veo' });
-      return result.base64;
-    } finally {
-      cleanupProgress?.();
-      (window.electronAPI as any)?.cancelFalVideo?.();
-    }
+  /**
+   * Animates a panel in the cloud.
+   *  - standard: MiniMax H3, 5 s with sound
+   *  - premium:  Muse Video 2, 5 s with sound
+   *  - veo:      Veo 3.1, paid by the user through their own Fal.ai key
+   */
+  async animatePanelCloud(imageData: string, prompt: string, engine: MotionEngine, onProgress?: ProgressFn): Promise<string> {
+    const clip = engine === 'veo'
+      ? await runCloudMedia('fal-veo', (api) => api.falVeo({ imageData, prompt }), onProgress)
+      : await runCloudMedia('cloud-motion', (api) => api.cloudMotion({ imageData, prompt, premium: engine === 'premium' }), onProgress);
+    telemetryService.track('motion_generated_cloud', { provider: engine });
+    return clip;
   }
 
   async animatePanel(
@@ -1110,171 +965,74 @@ export class ComfyUIService {
     onProgress?.(10, 'Submitting workflow to ComfyUI...');
     const workflow = this.buildAnimaticWorkflow({ imageName, motionPrompt, ...models });
 
-    const submitRes = await fetch(`${await getComfyBaseUrl()}/prompt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: workflow, client_id: this.clientId }),
-    });
-
-    if (!submitRes.ok) {
-      const body = await submitRes.text();
-      console.error('[ComfyUI] animatePanel queue error body:', body);
-      throw new Error(`ComfyUI queue failed: ${submitRes.status} — ${body}`);
-    }
-
-    const { prompt_id } = await submitRes.json() as PromptResponse;
+    const prompt_id = await this.queueWorkflow(workflow);
     onProgress?.(12, 'Queued — ~3–8 min on Apple Silicon · Faster in Pro via cloud...');
     return this.pollForVideoCompletion(prompt_id, onProgress);
   }
 
-  private async pollForVideoCompletion(
-    promptId: string,
-    onProgress?: (progress: number, message: string) => void
-  ): Promise<string> {
-    // Wan 2.2 with block swap on Apple Silicon can take 20–40 min — allow up to 60 minutes
-    const maxAttempts = 3600;
-    const pollInterval = 1000;
-    let attempt = 0;
-
-    while (attempt < maxAttempts) {
-      await sleep(pollInterval);
-      attempt++;
-
-      try {
-        const queueRes = await fetch(`${await getComfyBaseUrl()}/queue`);
-        if (queueRes.ok) {
-          const queueData = await queueRes.json() as {
-            queue_running?: Array<[number, string]>;
-            queue_pending?: Array<[number, string]>;
-          };
-          const running = queueData.queue_running ?? [];
-          const pending = queueData.queue_pending ?? [];
-          const isRunning = running.some((item) => item[1] === promptId);
-          const pendingIdx = pending.findIndex((item) => item[1] === promptId);
-
-          if (isRunning) {
-            const progress = Math.min(12 + (attempt / maxAttempts) * 78, 90);
-            onProgress?.(progress, '~3–8 min on Apple Silicon · Faster in Pro via cloud');
-          } else if (pendingIdx >= 0) {
-            onProgress?.(12, `Queue position ${pendingIdx + 1} — waiting...`);
-          }
-        }
-      } catch {
-        // Queue check failed; continue polling history
-      }
-
-      try {
-        const histRes = await fetch(`${await getComfyBaseUrl()}/history/${promptId}`);
-        if (!histRes.ok) continue;
-
-        const histData = await histRes.json() as Record<string, HistoryEntry>;
-        const entry = histData[promptId];
-
-        if (!entry || !entry.status?.completed) continue;
-
-        onProgress?.(92, 'Retrieving video...');
-
-        for (const nodeOutput of Object.values(entry.outputs)) {
-          // VHS_VideoCombine writes to 'gifs'; SaveAnimatedWEBP writes to 'images'
-          const files = nodeOutput.gifs ?? nodeOutput.images;
-          if (files && files.length > 0) {
-            const file = files[0];
-            const videoUrl =
-              `${await getComfyBaseUrl()}/view?filename=${encodeURIComponent(file.filename)}` +
-              `&subfolder=${encodeURIComponent(file.subfolder ?? '')}` +
-              `&type=${file.type}`;
-            const videoRes = await fetch(videoUrl);
-            if (!videoRes.ok) throw new Error('Could not retrieve animated clip. Please try again.');
-
-            const blob = await videoRes.blob();
-            const base64 = await blobToBase64(blob);
-            onProgress?.(100, 'Motion clip ready');
-            return base64;
-          }
-        }
-
-        throw new Error('Animation generation completed but produced no output. Please try again.');
-      } catch (err) {
-        if (attempt >= maxAttempts - 1) throw err;
-      }
-    }
-
-    throw new Error('Animation is taking too long. Your GPU may not have enough memory for motion generation.');
+  private pollForVideoCompletion(promptId: string, onProgress?: ProgressFn): Promise<string> {
+    // Wan 2.2 with block swap on Apple Silicon can take 20–40 min
+    return this.waitForOutput(promptId, 60 * 60, 'Animating — this can take a while on a local GPU', onProgress);
   }
 
-  private async pollForCompletion(
-    promptId: string,
-    onProgress?: (progress: number, message: string) => void
-  ): Promise<string> {
-    const maxAttempts = 120; // 2 minutes
-    const pollInterval = 1000;
-    let attempt = 0;
+  private pollForCompletion(promptId: string, onProgress?: ProgressFn): Promise<string> {
+    // The first job also loads the model, which takes minutes on slower machines
+    return this.waitForOutput(promptId, 10 * 60, 'Generating...', onProgress);
+  }
 
-    while (attempt < maxAttempts) {
-      await sleep(pollInterval);
-      attempt++;
+  /** Waits for a ComfyUI job and returns its first picture or clip as a data URL. */
+  private async waitForOutput(promptId: string, maxSeconds: number, label: string, onProgress?: ProgressFn): Promise<string> {
+    const base = await getComfyBaseUrl();
+    let started = Date.now(); // restarts while other jobs are ahead in the queue
+    let lostSince = 0;
+    let missing = 0;
 
-      // Check queue position first
+    while (Date.now() - started < maxSeconds * 1000) {
+      await sleep(1000);
+
+      let entry: HistoryEntry | undefined;
+      let queue: { queue_running?: [number, string][]; queue_pending?: [number, string][] };
       try {
-        const queueRes = await fetch(`${await getComfyBaseUrl()}/queue`);
-        if (queueRes.ok) {
-          const queueData = await queueRes.json() as {
-            queue_running?: Array<[number, string]>;
-            queue_pending?: Array<[number, string]>;
-          };
-          const running = queueData.queue_running ?? [];
-          const pending = queueData.queue_pending ?? [];
-
-          const isRunning = running.some((item) => item[1] === promptId);
-          const pendingIdx = pending.findIndex((item) => item[1] === promptId);
-
-          if (isRunning) {
-            const progress = Math.min(10 + (attempt / maxAttempts) * 75, 85);
-            onProgress?.(progress, 'Generating...');
-          } else if (pendingIdx >= 0) {
-            onProgress?.(10, `Queue position: ${pendingIdx + 1}...`);
-          }
-        }
+        entry = (await (await fetch(`${base}/history/${promptId}`)).json() as Record<string, HistoryEntry>)[promptId];
+        queue = await (await fetch(`${base}/queue`)).json();
+        lostSince = 0;
       } catch {
-        // Queue check failed, continue polling history
+        // A short gap is normal while a model loads; a long one means ComfyUI is gone.
+        lostSince ||= Date.now();
+        if (Date.now() - lostSince > 60_000) throw new Error('ComfyUI stopped responding. Restart it and try again.');
+        continue;
       }
 
-      // Check history
-      try {
-        const histRes = await fetch(`${await getComfyBaseUrl()}/history/${promptId}`);
-        if (!histRes.ok) continue;
-
-        const histData = await histRes.json() as Record<string, HistoryEntry>;
-        const entry = histData[promptId];
-
-        if (!entry) continue;
-        if (!entry.status?.completed) continue;
-
-        onProgress?.(90, 'Retrieving image...');
-
-        // Find output images
-        for (const nodeOutput of Object.values(entry.outputs)) {
-          const images = nodeOutput.images;
-          if (images && images.length > 0) {
-            const img = images[0];
-            const imageUrl = `${await getComfyBaseUrl()}/view?filename=${encodeURIComponent(img.filename)}&subfolder=${encodeURIComponent(img.subfolder)}&type=${img.type}`;
-            const imgRes = await fetch(imageUrl);
-            if (!imgRes.ok) throw new Error('Could not retrieve generated panel. Please try again.');
-
-            const blob = await imgRes.blob();
-            const base64 = await blobToBase64(blob);
-            onProgress?.(100, 'Complete');
-            return base64;
-          }
-        }
-
-        throw new Error('Generation completed but produced no panel. Please try again.');
-      } catch (err) {
-        if (attempt >= maxAttempts - 1) throw err;
+      if (entry?.status?.status_str === 'error') {
+        const messages = entry.status.messages ?? [];
+        if (messages.some(([type]) => type === 'execution_interrupted')) throw new CloudFeatureError('Canceled', 'canceled');
+        const failure = messages.find(([type]) => type === 'execution_error')?.[1];
+        throw new Error(`ComfyUI could not finish: ${failure?.exception_message?.trim() ?? 'unknown error'}`);
       }
+
+      if (entry?.status?.completed) {
+        onProgress?.(92, 'Retrieving the result...');
+        const file = Object.values(entry.outputs).flatMap((o) => o.gifs ?? o.images ?? [])[0];
+        if (!file) throw new Error('ComfyUI finished but returned no file. Please try again.');
+        const query = new URLSearchParams({ filename: file.filename, subfolder: file.subfolder ?? '', type: file.type });
+        const res = await fetch(`${base}/view?${query}`);
+        if (!res.ok) throw new Error('Could not load the result from ComfyUI. Please try again.');
+        const data = await blobToBase64(await res.blob());
+        onProgress?.(100, 'Complete');
+        return data;
+      }
+
+      const waiting = (queue.queue_pending ?? []).findIndex((item) => item[1] === promptId);
+      const running = (queue.queue_running ?? []).some((item) => item[1] === promptId);
+      missing = waiting < 0 && !running && !entry ? missing + 1 : 0;
+      if (waiting >= 0) {
+        started = Date.now();
+        onProgress?.(10, `Queue position: ${waiting + 1}...`);
+      } else if (running) onProgress?.(10 + 78 * (1 - Math.exp(-(Date.now() - started) / (maxSeconds * 150))), label);
+      // Not queued, not running and not finished, several times in a row: it was removed.
+      if (missing >= 5) throw new CloudFeatureError('Canceled', 'canceled');
     }
-
-    throw new Error('Panel generation timed out. ComfyUI may be overloaded — please try again.');
+    throw new Error('ComfyUI took too long. It may be overloaded or short of memory.');
   }
 }
 

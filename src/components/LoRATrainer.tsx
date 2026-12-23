@@ -2,13 +2,12 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { X, Upload, Check } from 'lucide-react';
 import { StyleProfile } from '../types';
 import { customStyleService } from '../services/CustomStyleService';
-import { comfyUIService } from '../services/ComfyUIService';
-import { licenseService, CREDIT_COSTS } from '../services/LicenseService';
+import { licenseService, creditCost } from '../services/LicenseService';
+import { useCredits } from '../hooks/useCredits';
 
 interface LoRATrainerProps {
   onClose: () => void;
   onStyleCreated: (style: StyleProfile) => void;
-  isStudio: boolean;
 }
 
 type Step = 'upload' | 'configure' | 'training' | 'complete';
@@ -28,51 +27,31 @@ const QUALITY_CHECK_ITEMS = [
   { id: 'variety',    label: 'Images show variety (different angles, contexts) not copies' },
 ] as const;
 
-function getMonthlyTrainingRuns(): { count: number; month: string } {
-  try {
-    const raw = localStorage.getItem('loraMonthlyRuns');
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  return { count: 0, month: '' };
-}
+const TRAINING_COST = creditCost('lora');
 
-function recordMonthlyTrainingRun() {
-  const month = new Date().toISOString().slice(0, 7);
-  const prev = getMonthlyTrainingRuns();
-  const count = prev.month === month ? prev.count + 1 : 1;
-  localStorage.setItem('loraMonthlyRuns', JSON.stringify({ count, month }));
-}
-
-function getMonthlyRunsUsed(): number {
-  const { count, month } = getMonthlyTrainingRuns();
-  const currentMonth = new Date().toISOString().slice(0, 7);
-  return month === currentMonth ? count : 0;
-}
-
-const TRAINING_COST = CREDIT_COSTS.loraTraining;
-
-export default function LoRATrainer({ onClose, onStyleCreated, isStudio }: LoRATrainerProps) {
-  if (!isStudio) {
-    return (
-      <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center">
-        <div className="bg-gray-950 border border-gray-800 rounded-xl p-6 max-w-sm w-full text-center">
-          <p className="text-white font-medium mb-2">Studio feature</p>
-          <p className="text-gray-400 text-sm mb-4">Brand LoRA training requires a Studio subscription.</p>
-          <button onClick={onClose} className="text-sm text-gray-400 hover:text-white transition-colors">Close</button>
-        </div>
+export default function LoRATrainer(props: LoRATrainerProps) {
+  if (licenseService.isStudio()) return <Trainer {...props} />;
+  return (
+    <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center">
+      <div className="bg-gray-950 border border-gray-800 rounded-xl p-6 max-w-sm w-full text-center">
+        <p className="text-white font-medium mb-2">Studio feature</p>
+        <p className="text-gray-400 text-sm mb-4">Training your own style requires a Studio subscription.</p>
+        <button onClick={props.onClose} className="text-sm text-gray-400 hover:text-white transition-colors">Close</button>
       </div>
-    );
-  }
+    </div>
+  );
+}
+
+function Trainer({ onClose, onStyleCreated }: LoRATrainerProps) {
   const [step, setStep] = useState<Step>('upload');
 
   // Upload step state
   const [selectedImages, setSelectedImages] = useState<SelectedImage[]>([]);
-  const [uploadProgress, setUploadProgress] = useState(0);
   const [qualityChecks, setQualityChecks] = useState<Record<string, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const monthlyRunsUsed = getMonthlyRunsUsed();
-  const MONTHLY_RUN_LIMIT = 5;
+  const { loraRunsUsed: runsUsed, loraRunsLimit: runLimit } = useCredits();
+  const runsLeft = Math.max(0, runLimit - runsUsed);
 
   // Configure step state
   const [styleName, setStyleName] = useState('');
@@ -99,16 +78,11 @@ export default function LoRATrainer({ onClose, onStyleCreated, isStudio }: LoRAT
   const [trainingProgress, setTrainingProgress] = useState(0);
   const [trainingError, setTrainingError] = useState<string | null>(null);
 
-  // Register upload-progress IPC listener for the training phase
-  useEffect(() => {
-    const api = window.electronAPI;
-    if (!api?.onLoraUploadProgress) return;
-    const cleanup = api.onLoraUploadProgress((data: { pct: number; current: number; total: number }) => {
-      setUploadProgress(data.pct);
-      setTrainingMessage(`Uploading images… ${data.current}/${data.total}`);
-    });
-    return () => cleanup?.();
-  }, []);
+  useEffect(() => window.electronAPI?.onCloudProgress?.((data) => {
+    if (data.handler !== 'start-style-training') return;
+    setTrainingMessage(data.msg);
+    setTrainingProgress(data.pct);
+  }), []);
 
   function addFiles(files: FileList | null) {
     if (!files) return;
@@ -118,7 +92,7 @@ export default function LoRATrainer({ onClose, onStyleCreated, isStudio }: LoRAT
     setSelectedImages((prev) => {
       const remaining = 20 - prev.length;
       const toAdd = valid.slice(0, remaining).map((f) => ({
-        path: (f as any).path ?? f.name, // Electron exposes .path; fallback for tests
+        path: window.electronAPI?.getPathForFile(f) ?? '',
         previewUrl: URL.createObjectURL(f),
         name: f.name,
         size: f.size,
@@ -157,123 +131,57 @@ export default function LoRATrainer({ onClose, onStyleCreated, isStudio }: LoRAT
 
   const handleStartTraining = useCallback(async () => {
     if (trainingInFlight.current) return;
-    if (getMonthlyRunsUsed() >= MONTHLY_RUN_LIMIT) return;
     trainingInFlight.current = true;
     setStep('training');
     setTrainingError(null);
     setTrainingProgress(0);
 
     try {
-      // 1. Upload images
-      setTrainingMessage('Uploading reference images…');
-      const imagePaths = selectedImages.map((img) => img.path);
-      const uploadResult = await window.electronAPI!.uploadTrainingImages({ imagePaths });
-      if (!uploadResult?.success || !uploadResult?.urls) {
-        throw new Error(uploadResult?.error ?? 'Image upload failed with an unknown error');
-      }
-      const uploadedUrls: string[] = uploadResult.urls;
-
-      // 2. Submit training job
-      recordMonthlyTrainingRun();
-      setTrainingMessage('Submitting training job to Fal.ai…');
-      const trainingResult = await window.electronAPI!.startLoraTraining({
-        imageUrls: uploadResult.urls,
-        styleName,
+      setTrainingMessage('Uploading your images…');
+      const started = await window.electronAPI!.startStyleTraining({
+        imagePaths: selectedImages.map((img) => img.path),
         triggerWord,
       });
-      if (!trainingResult.success) throw new Error(trainingResult.error);
+      if (!started.success || !started.generationId) throw new Error(started.error ?? 'The training could not start');
 
-      const requestId: string = trainingResult.requestId;
-
-      // Save pending style immediately so it shows in StylePicker with "Training…" badge
-      const pendingStyle: StyleProfile = {
+      // Saved right away, so the training is not lost if the app closes.
+      const pending: StyleProfile = {
         id: `custom-${Date.now()}`,
-        name: styleName,
+        name: styleName.trim(),
         description: `Custom trained style · ${selectedImages.length} reference images`,
         loraName: `${triggerWord.toLowerCase()}_lora`,
         loraStrength,
-        promptSuffix: triggerWord ? `${triggerWord}, ${promptSuffix}` : promptSuffix,
+        triggerWord,
+        promptSuffix: [triggerWord, promptSuffix.trim()].filter(Boolean).join(', '),
         negativePrompt: '',
         tier: 'studio',
         previewImageUrl: null,
         isCustom: true,
         trainingStatus: 'training',
-        trainingJobId: requestId,
+        trainingJobId: started.generationId,
         trainedAt: Date.now(),
         trainingImageCount: selectedImages.length,
       };
-      await customStyleService.saveCustomStyle(pendingStyle);
-      onStyleCreated(pendingStyle);
+      await customStyleService.saveCustomStyle(pending);
 
-      // 3. Poll for completion (max 80 × 15 s = 20 min)
-      setTrainingMessage('Training in progress — this takes ~15 minutes…');
-      let loraUrl: string | null = null;
-      let lastKnownStatus: string | null = null;
-
-      for (let i = 0; i < 80; i++) {
-        await new Promise<void>((r) => setTimeout(r, 15_000));
-
-        const statusResult = await window.electronAPI!.pollLoraTraining({ requestId });
-        if (!statusResult.success) throw new Error(statusResult.error);
-
-        lastKnownStatus = statusResult.status ?? null;
-        const elapsed = Math.round((i + 1) * 15 / 60);
-        setTrainingMessage(`Training in progress — ${elapsed} min elapsed…`);
-        setTrainingProgress(Math.min(90, Math.round(((i + 1) / 80) * 90)));
-
-        if (statusResult.status === 'COMPLETED') {
-          loraUrl = statusResult.loraUrl;
-          break;
-        }
-        if (statusResult.status === 'FAILED') {
-          throw new Error('Training failed on Fal.ai — please try again');
-        }
-      }
-
-      if (!loraUrl) {
-        console.error('[LoRA Training] Polling timed out. Last known status:', lastKnownStatus, 'Job ID:', requestId);
-        throw new Error(`Training timed out after 20 minutes. Last status: ${lastKnownStatus ?? 'unknown'}`);
-      }
-
-      // 4. Download and install LoRA
-      setTrainingMessage('Downloading trained LoRA…');
-      setTrainingProgress(92);
-      const loraName = `${triggerWord.toLowerCase()}_lora`;
-      const installResult = await window.electronAPI!.installLora({ loraUrl, loraName });
-      if (!installResult.success) throw new Error(installResult.error);
-
-      // 5. Invalidate ComfyUI LoRA cache so next generation picks up the new file
-      comfyUIService.invalidateLoraCache();
-
-      // 6. Deduct credits (main process already deducted on submission; sync renderer cache)
-      await licenseService.spendCredits(TRAINING_COST);
-
-      // 7. Mark style complete
-      const completedStyle: StyleProfile = {
-        ...pendingStyle,
-        trainingStatus: 'complete',
-        loraPath: installResult.userLoraPath,
-        loraName: installResult.fileName.replace('.safetensors', ''),
-      };
-      await customStyleService.saveCustomStyle(completedStyle);
-      onStyleCreated(completedStyle);
-
+      setTrainingMessage('Training — this usually takes 10 to 20 minutes…');
+      const finished = customStyleService.watchTraining(pending, (minutes) => {
+        if (minutes > 0) setTrainingMessage(`Training — ${minutes} min so far…`);
+        setTrainingProgress(Math.min(95, 12 + minutes * 5));
+      });
+      onStyleCreated(pending);
+      await finished;
       setTrainingProgress(100);
       setStep('complete');
-
-      // Best-effort cleanup of uploaded training images from Fal.ai storage (fire-and-forget)
-      window.electronAPI?.cleanupTrainingUploads?.({ imageUrls: uploadedUrls })
-        .catch(err => console.warn('[LoRA Training] Cleanup of uploaded images failed (non-critical):', err));
-    } catch (err: any) {
-      setTrainingError(err?.message ?? 'Unknown error');
+    } catch (err) {
+      setTrainingError(err instanceof Error ? err.message : 'Unknown error');
       setTrainingMessage('Training failed');
     } finally {
       trainingInFlight.current = false;
     }
   }, [selectedImages, styleName, triggerWord, promptSuffix, loraStrength, onStyleCreated]);
 
-  const balance = licenseService.getBalance();
-  const totalCredits = balance.subscriptionCredits + balance.topUpCredits;
+  const totalCredits = licenseService.getRemainingCredits();
   const canAfford = licenseService.hasCredits(TRAINING_COST);
 
   // ── Render ────────────────────────────────────────────────────────────────────
@@ -291,7 +199,7 @@ export default function LoRATrainer({ onClose, onStyleCreated, isStudio }: LoRAT
             <div>
               <h2 className="text-white font-semibold text-base">Train Brand Style</h2>
               <p className="text-gray-500 text-xs mt-0.5">Upload 10–20 reference images that represent your visual style</p>
-              <p className="text-violet-400/70 text-xs mt-1">{monthlyRunsUsed} of {MONTHLY_RUN_LIMIT} training runs used this month</p>
+              <p className="text-violet-400/70 text-xs mt-1">{runsUsed} of {runLimit} trainings used this month</p>
             </div>
           )}
           {step === 'configure' && (
@@ -396,8 +304,8 @@ export default function LoRATrainer({ onClose, onStyleCreated, isStudio }: LoRAT
 
             <div className="px-6 py-4 border-t border-gray-800 flex items-center justify-between shrink-0">
               <div>
-                <p className="text-xs text-gray-500">{TRAINING_COST} credits · ~15 minutes training time</p>
-                <p className="text-xs text-gray-600 mt-0.5">{monthlyRunsUsed} of {MONTHLY_RUN_LIMIT} training runs used this month</p>
+                <p className="text-xs text-gray-500">{TRAINING_COST} credits · 10 to 20 minutes</p>
+                <p className="text-xs text-gray-600 mt-0.5">{runsUsed} of {runLimit} trainings used this month</p>
               </div>
               <button
                 onClick={() => setStep('configure')}
@@ -498,15 +406,15 @@ export default function LoRATrainer({ onClose, onStyleCreated, isStudio }: LoRAT
                 <button onClick={() => setStep('upload')} className="text-sm text-gray-400 hover:text-white transition-colors">
                   ← Back
                 </button>
-                {monthlyRunsUsed >= MONTHLY_RUN_LIMIT && (
+                {runsLeft === 0 && (
                   <p className="text-amber-400 text-xs mt-1">
-                    You've used all {MONTHLY_RUN_LIMIT} training runs for this month. Runs reset on the 1st of next month.
+                    You've used all {runLimit} trainings for this month. New ones come with your next monthly credits.
                   </p>
                 )}
               </div>
               <button
                 onClick={handleStartTraining}
-                disabled={!styleName.trim() || !triggerWordBase.trim() || !canAfford || monthlyRunsUsed >= MONTHLY_RUN_LIMIT}
+                disabled={!styleName.trim() || !triggerWordBase.trim() || !canAfford || runsLeft === 0}
                 className="px-4 py-2 bg-violet-600 hover:bg-violet-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-medium rounded-lg transition-colors"
               >
                 Start Training — {TRAINING_COST} credits

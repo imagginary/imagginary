@@ -1,21 +1,4 @@
-/**
- * Phase 6B — PoseEditor
- *
- * Full-screen modal for composing a pose sequence and generating a
- * skeleton-guided animation clip for a storyboard panel.
- *
- * Layout:
- *   ┌────────────────────────────────────────────┐
- *   │  Header (title + close)                     │
- *   ├──────────────────┬─────────────────────────┤
- *   │  Left column     │  Right column            │
- *   │  ─────────       │  ──────────              │
- *   │  Pose Library    │  Selected sequence        │
- *   │  (browse grid +  │  timeline +              │
- *   │   text search)   │  animated preview         │
- *   │                  │  + generate button        │
- *   └──────────────────┴─────────────────────────┘
- */
+/** Picks one pose from the library and redraws the panel's character in it. */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
@@ -23,10 +6,6 @@ import {
   Search,
   Play,
   Pause,
-  Plus,
-  Trash2,
-  ChevronLeft,
-  ChevronRight,
   Loader2,
   Lock,
   Film,
@@ -41,14 +20,10 @@ import {
   PoseKeyframe,
   PoseCategory,
   searchPoses,
-  renderPoseToDataURL,
   SKELETON_CONNECTIONS,
 } from '../data/PoseVocabulary';
-import {
-  buildKeyframeSequence,
-  expandSequence,
-  matchPoseTemplates,
-} from '../services/PoseEngineService';
+import { buildKeyframeSequence, expandSequence, matchPoseTemplates } from '../services/PoseEngineService';
+import { creditCost } from '../services/LicenseService';
 
 // ── Props ────────────────────────────────────────────────────────────────────
 
@@ -59,8 +34,11 @@ interface PoseEditorProps {
   onGenerate: (params: {
     poseTemplateIds: string[];
     description: string;
-    framesPerSegment: number;
   }) => Promise<void>;
+  /** The local pose model is missing: offer the download. */
+  needsModel?: boolean;
+  onModelInstalled?: () => void;
+  onUpgrade?: () => void;
   onClose: () => void;
 }
 
@@ -77,7 +55,6 @@ const CATEGORIES: { id: PoseCategory | 'all'; label: string }[] = [
   { id: 'cinematic', label: 'Cinematic' },
 ];
 
-const FRAMES_OPTIONS = [8, 12, 16, 24];
 
 // ── Stick Figure SVG Renderer ─────────────────────────────────────────────────
 
@@ -244,15 +221,16 @@ export default function PoseEditor({
   isPro,
   isGenerating,
   onGenerate,
+  needsModel = false,
+  onModelInstalled,
+  onUpgrade,
   onClose,
 }: PoseEditorProps) {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<PoseCategory | 'all'>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [description, setDescription] = useState('');
-  const [framesPerSegment, setFramesPerSegment] = useState(12);
   const [autoMatchDone, setAutoMatchDone] = useState(false);
-  const [showControlnetDownload, setShowControlnetDownload] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [downloadMb, setDownloadMb] = useState('0');
   const [isDownloading, setIsDownloading] = useState(false);
@@ -275,7 +253,7 @@ export default function PoseEditor({
     setAutoMatchDone(true);
     const seed = panel.motionDescription || panel.shotDescription;
     if (seed) {
-      const matches = matchPoseTemplates(seed, 2);
+      const matches = matchPoseTemplates(seed, 1);
       if (matches.length > 0) {
         setSelectedIds(matches.map((m) => m.id));
         setDescription(seed);
@@ -287,48 +265,23 @@ export default function PoseEditor({
   const previewFrames = React.useMemo(() => {
     if (selectedIds.length === 0) return [];
     const kfs = buildKeyframeSequence(selectedIds);
-    return expandSequence(kfs, Math.min(framesPerSegment, 8)); // keep preview fast
-  }, [selectedIds, framesPerSegment]);
+    return expandSequence(kfs, 8);
+  }, [selectedIds]);
 
   // ── Handlers ────────────────────────────────────────────────────────────────
 
   const togglePose = useCallback((id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
-  }, []);
-
-  const removePose = useCallback((id: string) => {
-    setSelectedIds((prev) => prev.filter((x) => x !== id));
-  }, []);
-
-  const movePose = useCallback((id: string, dir: -1 | 1) => {
-    setSelectedIds((prev) => {
-      const idx = prev.indexOf(id);
-      if (idx === -1) return prev;
-      const next = [...prev];
-      const swap = idx + dir;
-      if (swap < 0 || swap >= next.length) return prev;
-      [next[idx], next[swap]] = [next[swap], next[idx]];
-      return next;
-    });
+    setSelectedIds((prev) => (prev.includes(id) ? [] : [id]));
   }, []);
 
   const handleAutoMatch = () => {
     if (!description.trim()) return;
-    const matches = matchPoseTemplates(description, 3);
+    const matches = matchPoseTemplates(description, 1);
     setSelectedIds(matches.map((m) => m.id));
   };
 
-  const handleGenerate = async () => {
-    if (selectedIds.length === 0) return;
-    try {
-      await onGenerate({ poseTemplateIds: selectedIds, description, framesPerSegment });
-    } catch (err) {
-      if (err instanceof Error && err.message === 'CONTROLNET_NOT_INSTALLED') {
-        setShowControlnetDownload(true);
-      }
-    }
+  const handleGenerate = () => {
+    if (selectedIds.length > 0) onGenerate({ poseTemplateIds: selectedIds, description });
   };
 
   const handleDownloadControlnet = async () => {
@@ -337,7 +290,7 @@ export default function PoseEditor({
     setDownloadProgress(0);
 
     const cleanup = window.electronAPI?.onControlnetDownloadProgress?.(
-      (data: { pct: number; mb: string }) => {
+      (data) => {
         setDownloadProgress(data.pct);
         setDownloadMb(data.mb);
       }
@@ -346,9 +299,8 @@ export default function PoseEditor({
     try {
       const result = await window.electronAPI?.downloadControlnetOpenpose?.();
       if (result?.success) {
-        setShowControlnetDownload(false);
-        // Retry generation automatically
-        await onGenerate({ poseTemplateIds: selectedIds, description, framesPerSegment });
+        onModelInstalled?.();
+        await onGenerate({ poseTemplateIds: selectedIds, description });
       } else {
         setDownloadError(result?.error ?? 'Download failed. Please try again.');
       }
@@ -381,7 +333,7 @@ export default function PoseEditor({
             <div>
               <h2 className="text-sm font-semibold text-gray-100">Pose Engine</h2>
               <p className="text-[10px] text-gray-500">
-                Compose a skeleton sequence to animate this panel
+                Pick a pose and redraw this panel's character in it
               </p>
             </div>
           </div>
@@ -462,7 +414,7 @@ export default function PoseEditor({
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && handleAutoMatch()}
-                  placeholder="e.g. hero punches then falls to knees"
+                  placeholder="e.g. hero falls to her knees"
                   className="flex-1 bg-gray-900 border border-gray-700 focus:border-violet-500 rounded-lg px-3 py-1.5 text-xs text-gray-200 placeholder-gray-600 outline-none transition-colors"
                 />
                 <button
@@ -475,92 +427,15 @@ export default function PoseEditor({
               </div>
             </div>
 
-            {/* Selected sequence timeline */}
-            <div className="shrink-0 space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="text-[10px] text-gray-500 uppercase tracking-wider">
-                  Sequence ({selectedTemplates.length} pose{selectedTemplates.length !== 1 ? 's' : ''})
-                </label>
-                {selectedTemplates.length > 0 && (
-                  <button
-                    onClick={() => setSelectedIds([])}
-                    className="text-[10px] text-gray-600 hover:text-red-400 transition-colors"
-                  >
-                    Clear all
-                  </button>
-                )}
-              </div>
-              <div className="flex gap-1.5 flex-wrap min-h-[52px] p-2 bg-gray-900 border border-gray-800 rounded-lg">
-                {selectedTemplates.length === 0 ? (
-                  <span className="text-xs text-gray-700 self-center px-1">
-                    Click poses in the library to add them →
-                  </span>
-                ) : (
-                  selectedTemplates.map((template, idx) => (
-                    <div
-                      key={`${template.id}-${idx}`}
-                      className="flex items-center gap-1 bg-gray-800 border border-gray-700 rounded-lg px-2 py-1"
-                    >
-                      {/* Mini stick figure */}
-                      <StickFigure keyframe={template.keyframe} width={28} height={38} />
-                      <div className="flex flex-col">
-                        <span className="text-[9px] text-gray-300 leading-tight max-w-[56px] truncate">
-                          {template.name}
-                        </span>
-                        <div className="flex items-center gap-0.5 mt-0.5">
-                          <button
-                            onClick={() => movePose(template.id, -1)}
-                            disabled={idx === 0}
-                            className="p-0.5 rounded text-gray-600 hover:text-gray-300 disabled:opacity-20"
-                          >
-                            <ChevronLeft className="w-2.5 h-2.5" />
-                          </button>
-                          <button
-                            onClick={() => movePose(template.id, 1)}
-                            disabled={idx === selectedTemplates.length - 1}
-                            className="p-0.5 rounded text-gray-600 hover:text-gray-300 disabled:opacity-20"
-                          >
-                            <ChevronRight className="w-2.5 h-2.5" />
-                          </button>
-                          <button
-                            onClick={() => removePose(template.id)}
-                            className="p-0.5 rounded text-gray-600 hover:text-red-400"
-                          >
-                            <Trash2 className="w-2.5 h-2.5" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
+            <p className="shrink-0 text-xs text-gray-400">
+              {selectedTemplates[0]
+                ? <><span className="text-gray-200 font-medium">{selectedTemplates[0].name}</span> — {selectedTemplates[0].description}</>
+                : 'Pick a pose in the library, or describe the action and let the app find one.'}
+            </p>
 
             {/* Animated preview */}
             <div className="flex-1 flex flex-col items-center justify-center min-h-0">
               <SequencePreview frames={previewFrames} fps={8} />
-            </div>
-
-            {/* Frames-per-segment picker */}
-            <div className="shrink-0 space-y-1">
-              <label className="text-[10px] text-gray-500 uppercase tracking-wider">
-                Smoothness (frames between poses)
-              </label>
-              <div className="flex gap-1">
-                {FRAMES_OPTIONS.map((f) => (
-                  <button
-                    key={f}
-                    onClick={() => setFramesPerSegment(f)}
-                    className={`flex-1 py-1 rounded text-xs font-medium transition-colors ${
-                      framesPerSegment === f
-                        ? 'bg-violet-700 text-white'
-                        : 'bg-gray-800 text-gray-400 hover:bg-gray-700'
-                    }`}
-                  >
-                    {f}
-                  </button>
-                ))}
-              </div>
             </div>
 
             {/* Pro gate / ControlNet download / Generate button */}
@@ -571,18 +446,14 @@ export default function PoseEditor({
                   <span className="text-sm font-semibold">Pro Feature</span>
                 </div>
                 <p className="text-xs text-gray-500 leading-relaxed">
-                  Pose Engine generates ControlNet-guided posed panels.
-                  Upgrade to Pro to unlock pose-driven image generation.
+                  The pose engine redraws your character in the pose you pick.
+                  Upgrade to Pro to use it.
                 </p>
-                <button className="w-full px-4 py-2 bg-imagginary-500 hover:bg-imagginary-400 text-black text-sm font-semibold rounded-lg transition-colors">
+                <button onClick={onUpgrade} className="w-full px-4 py-2 bg-imagginary-500 hover:bg-imagginary-400 text-black text-sm font-semibold rounded-lg transition-colors">
                   Upgrade to Pro — $19/month
                 </button>
               </div>
-            ) : showControlnetDownload && isPro ? (
-              <div className="shrink-0 bg-gray-900 border border-gray-700 rounded-xl p-4 text-center">
-                <p className="text-xs text-red-400">Cloud pose generation failed. Please try again.</p>
-              </div>
-            ) : showControlnetDownload ? (
+            ) : needsModel ? (
               <div className="shrink-0 bg-gray-900 border border-gray-700 rounded-xl p-4 space-y-3">
                 <p className="text-xs font-semibold text-gray-200">OpenPose ControlNet required</p>
                 <p className="text-xs text-gray-500 leading-relaxed">
@@ -635,7 +506,7 @@ export default function PoseEditor({
                 ) : (
                   <>
                     <Sparkles className="w-4 h-4" />
-                    {selectedIds.length === 0 ? 'Select at least one pose' : 'Generate Posed Panel'}
+                    {selectedIds.length === 0 ? 'Pick a pose' : `Redraw in this pose · ${creditCost('pose')} credits`}
                   </>
                 )}
               </button>

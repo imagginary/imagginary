@@ -486,14 +486,14 @@ export default function SettingsModal({ isPro, isStudio = false, onClose }: Prop
           {isPro && (
             <div className="space-y-3">
               <div className="flex items-center gap-2">
-                <p className="text-xs font-semibold text-gray-300 uppercase tracking-wide">Veo 3.1 — Google AI</p>
+                <p className="text-xs font-semibold text-gray-300 uppercase tracking-wide">Veo 3.1 — Fal.ai</p>
                 <span className="text-[9px] px-1.5 py-0.5 rounded bg-gray-700 text-gray-400 border border-gray-600 font-medium uppercase tracking-wide">BYOK</span>
                 <span className="text-[9px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-700/30 font-medium uppercase tracking-wide">Pro+</span>
               </div>
               <p className="text-[11px] text-gray-500 leading-relaxed">
-                Veo 3.1 requires your own Google AI API key. Generations are billed directly to your Google account — no Imagginary credits charged.{' '}
+                Veo 3.1 runs with your own Fal.ai key. Fal.ai bills you directly and no Imagginary credits are used.{' '}
                 <button
-                  onClick={() => window.electronAPI?.openExternal('https://aistudio.google.com/app/apikey')}
+                  onClick={() => window.electronAPI?.openExternal('https://fal.ai/dashboard/keys')}
                   className="text-violet-400 hover:text-violet-300 transition-colors"
                 >
                   Get API key →
@@ -504,7 +504,7 @@ export default function SettingsModal({ isPro, isStudio = false, onClose }: Prop
                   type="password"
                   value={veoApiKey}
                   onChange={(e) => { setVeoApiKey(e.target.value); setVeoSaved(false); }}
-                  placeholder="AIza... (your Google AI API key)"
+                  placeholder="your Fal.ai key"
                   className="flex-1 bg-gray-900 border border-gray-700 focus:border-violet-500 rounded px-3 py-2 text-xs text-gray-100 placeholder-gray-600 outline-none font-mono transition-colors"
                 />
                 <button
@@ -520,7 +520,7 @@ export default function SettingsModal({ isPro, isStudio = false, onClose }: Prop
               </div>
               {veoApiKey && (
                 <p className="text-[10px] text-green-500">
-                  ✓ Google AI key configured — Veo 3.1 will use your key
+                  ✓ Fal.ai key saved — Veo 3.1 will use it
                 </p>
               )}
             </div>

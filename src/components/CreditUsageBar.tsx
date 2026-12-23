@@ -1,74 +1,56 @@
 import React from 'react';
-import { licenseService, CREDIT_COSTS, CREDIT_POOLS } from '../services/LicenseService';
+import { licenseService, ROLLOVER_MONTHS } from '../services/LicenseService';
+import { useCredits } from '../hooks/useCredits';
+import { FEATURES } from '../../supabase/functions/_shared/pricing';
+import type { Feature } from '../../supabase/functions/_shared/pricing';
+
+const SHOWN: Feature[] = ['panel', 'character_panel', 'inpaint', 'pose', 'motion', 'motion_transfer', 'lipsync', 'motion_premium', 'voice', 'lora'];
 
 interface Props {
   showCosts?: boolean;
 }
 
-export function CreditUsageBar({ showCosts = false }: Props) {
-  const tier = licenseService.getTier();
+/** What is left of the monthly credits, plus top-ups. */
+export default function CreditUsageBar({ showCosts = false }: Props) {
+  const { subscriptionCredits, topUpCredits, tier } = useCredits();
   if (tier === 'community') return null;
 
-  const balance = licenseService.getBalance();
-  const subCredits = balance.subscriptionCredits;
-  const topUpCredits = balance.topUpCredits;
-  // Total allotted = monthly pool + any top-up credits purchased
-  const monthlyPool = CREDIT_POOLS[tier];
-  const totalAllotted = monthlyPool + topUpCredits;
-  // Remaining = what the user still has across both pools
-  const totalRemaining = subCredits + topUpCredits;
-  // Percentage for colour-coded urgency uses subscription pool only (top-ups are a bonus)
-  const subPct = monthlyPool > 0 ? Math.min(100, ((monthlyPool - subCredits) / monthlyPool) * 100) : 0;
-  const urgencyColor = subPct < 50 ? 'bg-green-500' : subPct < 80 ? 'bg-amber-500' : 'bg-red-500';
-  // Segment widths as fractions of the combined allotment
-  const subPctOfTotal = totalAllotted > 0 ? Math.min(100, (subCredits / totalAllotted) * 100) : 0;
-  const topUpPctOfTotal = totalAllotted > 0 ? Math.min(100, (topUpCredits / totalAllotted) * 100) : 0;
+  const monthly = licenseService.getMonthlyCredits();
+  // Rolled-over credits can make the balance larger than one month's worth.
+  const total = Math.max(monthly, subscriptionCredits) + topUpCredits;
+  const width = (credits: number) => `${total > 0 ? Math.min(100, (credits / total) * 100) : 0}%`;
+  const share = monthly > 0 ? subscriptionCredits / monthly : 0;
+  const color = share > 0.5 ? 'bg-green-500' : share > 0.2 ? 'bg-amber-500' : 'bg-red-500';
+  const n = (credits: number) => credits.toLocaleString('en-US');
 
   return (
     <div className="space-y-2">
-      {/* Two-segment bar: violet = remaining sub credits, amber = remaining top-up credits */}
       <div className="w-full bg-gray-800 rounded-full h-1.5 overflow-hidden flex">
-        <div
-          className={`${urgencyColor} h-full transition-all`}
-          style={{ width: `${subPctOfTotal}%` }}
-          title={`${subCredits} subscription credits remaining`}
-        />
+        <div className={`${color} h-full transition-all`} style={{ width: width(subscriptionCredits) }} title={`${n(subscriptionCredits)} plan credits left`} />
         {topUpCredits > 0 && (
-          <div
-            className="bg-amber-500 h-full transition-all"
-            style={{ width: `${topUpPctOfTotal}%` }}
-            title={`${topUpCredits} top-up credits remaining`}
-          />
+          <div className="bg-violet-500 h-full transition-all" style={{ width: width(topUpCredits) }} title={`${n(topUpCredits)} top-up credits left`} />
         )}
       </div>
       <p className="text-[9px] text-gray-600">
-        {totalRemaining} of {totalAllotted} credits remaining
-        {topUpCredits > 0 && (
-          <span className="text-amber-600/70"> · {topUpCredits} top-up</span>
-        )}
+        {n(subscriptionCredits + topUpCredits)} credits left
+        {topUpCredits > 0 && <span className="text-violet-400/70"> · {n(topUpCredits)} from top-ups</span>}
+        {` · +${n(monthly)} every month, unused ones roll over up to ${ROLLOVER_MONTHS} months`}
       </p>
       {showCosts && (
         <div className="space-y-1 pt-1">
-          <p className="text-[9px] text-gray-600 font-medium uppercase tracking-wide">Cost per action</p>
-          {(
-            [
-              ['Panel (cloud)',    CREDIT_COSTS.panelCloud],
-              ["Director's Eye",  CREDIT_COSTS.inpaint],
-              ['Character panel', CREDIT_COSTS.characterPanel],
-              ['Motion clip',     CREDIT_COSTS.motionClip],
-              ['Lip sync',        CREDIT_COSTS.lipSync],
-              ['Turntable 3D',    CREDIT_COSTS.turntable],
-            ] as [string, number][]
-          ).map(([label, cost]) => (
-            <div key={label} className="flex justify-between text-[9px]">
-              <span className="text-gray-600">{label}</span>
-              <span className="text-gray-500">{cost} credits</span>
-            </div>
-          ))}
+          <p className="text-[9px] text-gray-600 font-medium uppercase tracking-wide">What things cost</p>
+          {SHOWN.filter((f) => f !== 'lora' || tier === 'studio').map((f) => {
+            const { label, credits, unit } = FEATURES[f];
+            return (
+              <div key={f} className="flex justify-between text-[9px]">
+                <span className="text-gray-600">{label}</span>
+                <span className="text-gray-500">{credits} {credits === 1 ? 'credit' : 'credits'} per {unit}</span>
+              </div>
+            );
+          })}
+          <p className="text-[9px] text-gray-600 pt-1">Everything drawn on your own computer is free.</p>
         </div>
       )}
     </div>
   );
 }
-
-export default CreditUsageBar;

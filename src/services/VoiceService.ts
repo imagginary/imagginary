@@ -20,18 +20,11 @@ export interface EdgeVoice {
   locale: string;  // e.g. "en-US"
 }
 
-export interface EdgeTtsCheckResult {
-  available: boolean;
-  version?: string;
-}
-
-// Legacy alias so existing callers that import CoquiCheckResult still compile
-export type CoquiCheckResult = EdgeTtsCheckResult;
-
-export interface VoiceGenerationParams {
-  text: string;
-  voiceId: string;
-  edgeVoice: string;
+export interface VoiceEngineStatus {
+  /** The online voices work. Without them, the computer's built-in voices are used. */
+  online: boolean;
+  version: string | null;
+  needsUpdate: boolean;
 }
 
 class VoiceService {
@@ -47,59 +40,35 @@ class VoiceService {
     return [];
   }
 
-  async generateVoice(
-    text: string,
-    voiceId: string,
-    voiceProfile: VoiceProfile,
-    onProgress?: (pct: number) => void,
-  ): Promise<string> {
-    // Cloned voice path (Cartesia or ElevenLabs BYOK)
-    if (voiceProfile.isCustom && (voiceProfile.cartesiaVoiceId || voiceProfile.elevenLabsVoiceId)) {
-      if (!window.electronAPI?.generateClonedVoice) {
-        throw new Error('Voice generation is not available in this build — please update the app');
-      }
-      const cloneVoiceId = voiceProfile.elevenLabsVoiceId ?? voiceProfile.cartesiaVoiceId!;
-      const provider = voiceProfile.provider ?? 'cartesia';
-      const result = await window.electronAPI.generateClonedVoice({ text, voiceId: cloneVoiceId, provider });
-      if (result?.success && result.audioPath) return result.audioPath;
-      throw new Error(result?.error ?? 'Cloned voice generation failed');
+  /** Speaks a line and returns the audio file. `builtIn` is true when a built-in voice had to be used. */
+  async generateVoice(text: string, voice: VoiceProfile, onProgress?: (pct: number) => void): Promise<{ path: string; builtIn: boolean }> {
+    const api = window.electronAPI;
+    if (!api) throw new Error('Voices need the desktop app');
+
+    const cloneId = voice.elevenLabsVoiceId ?? voice.cartesiaVoiceId;
+    if (voice.isCustom && cloneId) {
+      const result = await api.generateClonedVoice({
+        text, voiceId: cloneId, provider: voice.provider ?? 'cartesia', language: voice.language?.split('-')[0] || 'en',
+      });
+      if (result.success && result.audioPath) return { path: result.audioPath, builtIn: false };
+      throw new Error(result.error ?? 'The cloned voice could not speak this line');
     }
 
-    // Default edge-tts path
-    return new Promise((resolve, reject) => {
-      let cleanup: (() => void) | undefined;
-
-      if (onProgress && window.electronAPI?.onVoiceProgress) {
-        cleanup = window.electronAPI.onVoiceProgress((pct: number) => onProgress(pct));
-      }
-
-      const params: VoiceGenerationParams = {
-        text,
-        voiceId,
-        edgeVoice: voiceProfile.edgeVoice,
-      };
-
-      window.electronAPI?.generateVoice?.(params)
-        .then((result: { success: boolean; wavPath?: string; error?: string }) => {
-          cleanup?.();
-          if (result.success && result.wavPath) {
-            resolve(result.wavPath);
-          } else {
-            reject(new Error(result.error ?? 'Voice generation failed'));
-          }
-        })
-        .catch((err: Error) => {
-          cleanup?.();
-          reject(err);
-        });
-    });
+    const stop = onProgress ? api.onVoiceProgress(onProgress) : undefined;
+    try {
+      const result = await api.generateVoice({ text, edgeVoice: voice.edgeVoice, gender: voice.gender });
+      if (result.success && result.wavPath) return { path: result.wavPath, builtIn: result.engine === 'system' };
+      throw new Error(result.error ?? 'Voice generation failed');
+    } finally {
+      stop?.();
+    }
   }
 
-  /** Live-generate a short preview clip for any edge-tts voice name */
-  async previewVoice(edgeVoice: string): Promise<string> {
-    const result = await window.electronAPI?.previewVoice?.({ edgeVoice });
+  /** Speaks a short sample line and returns the audio file. */
+  async previewVoice(edgeVoice: string, gender?: string): Promise<string> {
+    const result = await window.electronAPI?.previewVoice({ edgeVoice, gender });
     if (result?.success && result.previewPath) return result.previewPath;
-    throw new Error(result?.error ?? `Preview failed for: ${edgeVoice}`);
+    throw new Error(result?.error ?? 'This voice could not be played');
   }
 
   /** Fetch the full ~320-voice catalogue from edge-tts */
@@ -112,34 +81,27 @@ class VoiceService {
     }
   }
 
-  async cloneVoice(audioSamplePath: string, name: string): Promise<{ voiceId: string; name: string; provider: 'cartesia' | 'elevenlabs' }> {
-    const result = await window.electronAPI?.cloneVoice?.({ audioSamplePath, name });
-    if (!result?.success || !result.voiceId) throw new Error(result?.error ?? 'Voice cloning failed');
-    if (result.provider !== 'cartesia' && result.provider !== 'elevenlabs') {
-      throw new Error('Voice cloning returned an unexpected provider format');
-    }
-    return { voiceId: result.voiceId, name: result.name, provider: result.provider };
+  /** Makes a voice from a recording. `language` is a two-letter code. */
+  async cloneVoice(audioSamplePath: string, name: string, language: string): Promise<{ voiceId: string; name: string; provider: 'cartesia' | 'elevenlabs' }> {
+    const result = await window.electronAPI?.cloneVoice({ audioSamplePath, name, language });
+    if (!result?.success || !result.voiceId || !result.provider) throw new Error(result?.error ?? 'Voice cloning failed');
+    return { voiceId: result.voiceId, name: result.name ?? name, provider: result.provider };
   }
 
-  async checkCoquiTTS(): Promise<EdgeTtsCheckResult> {
-    const result = await window.electronAPI?.checkCoquiTTS?.();
-    return result ?? { available: false };
+  async checkEngine(): Promise<VoiceEngineStatus> {
+    return (await window.electronAPI?.checkVoiceEngine()) ?? { online: false, version: null, needsUpdate: false };
   }
 
-  async installCoquiTTS(onProgress?: (msg: string) => void): Promise<boolean> {
-    let cleanup: (() => void) | undefined;
-
-    if (onProgress && window.electronAPI?.onInstallProgress) {
-      cleanup = window.electronAPI.onInstallProgress((msg: string) => onProgress(msg));
-    }
-
+  /** Installs or updates the online voices. Throws with the reason if that fails. */
+  async installEngine(onProgress?: (msg: string) => void): Promise<void> {
+    const api = window.electronAPI;
+    if (!api) throw new Error('Voices need the desktop app');
+    const stop = onProgress ? api.onInstallProgress(onProgress) : undefined;
     try {
-      const result = await window.electronAPI?.installCoquiTTS?.();
-      cleanup?.();
-      return result?.success === true;
-    } catch {
-      cleanup?.();
-      return false;
+      const result = await api.installVoiceEngine();
+      if (!result.success) throw new Error(result.error ?? 'The online voices could not be installed');
+    } finally {
+      stop?.();
     }
   }
 }

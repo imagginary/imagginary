@@ -1,0 +1,434 @@
+/**
+ * Every cloud action the app can ask for. All provider keys stay here.
+ *
+ * Money rules:
+ *  - credits are taken when a job is submitted, never by the app;
+ *  - they are given back, once, if the job fails, is refused or is canceled in time;
+ *  - prices that depend on length are measured here, not reported by the app.
+ */
+import { CloudError } from './errors.ts';
+import type { Account, Db, Generation } from './db.ts';
+import { assertFalUrl, falClient } from './fal.ts';
+import { dodoClient, productResolver } from './dodo.ts';
+import { mediaSeconds } from './media.ts';
+import {
+  cloudSize, creditCost, DAILY_LIMITS, FEATURES, MAX_REFERENCES, PLANS, ROLLOVER_MONTHS, STYLE_PANEL_MODEL, TOPUPS,
+} from './pricing.ts';
+import type { DailyKind, Feature } from './pricing.ts';
+
+export interface Deps {
+  db: Db;
+  env: (key: string) => string | undefined;
+  fetch: typeof fetch;
+  now: () => number;
+}
+
+type Body = Record<string, any>;
+
+const DAY = 24 * 60 * 60 * 1000;
+const DEEPSEEK_MODEL = 'deepseek-flash';
+const GEMINI_MODEL = 'gemini-3.6-flash';
+const CARTESIA_VERSION = '2026-08-14';
+const CARTESIA_MODEL = 'sonic-3.6';
+
+const UPLOAD_TYPES = new Set([
+  'image/png', 'image/jpeg', 'image/webp', 'video/mp4', 'audio/wav', 'audio/mpeg', 'application/zip',
+]);
+
+function need(deps: Deps, key: string, feature: string): string {
+  const v = deps.env(key);
+  if (!v) throw new CloudError('not_configured', `${feature} is not available on this server yet`, 503);
+  return v;
+}
+
+function text(value: unknown, name: string, max: number): string {
+  const s = typeof value === 'string' ? value.trim() : '';
+  if (!s) throw new CloudError('bad_request', `${name} is required`);
+  return s.slice(0, max);
+}
+
+/** Local models use "(subject:1.4)" to add weight; cloud models would read it as words. */
+export function cleanPrompt(prompt: string): string {
+  return prompt.replace(/\(([^()]*?):\s*\d+(?:\.\d+)?\)/g, '$1').replace(/\s*,(\s*,)+/g, ',').replace(/\s{2,}/g, ' ').trim();
+}
+
+// ── Accounts ────────────────────────────────────────────────────────────────
+
+/** Loads the account behind a licence key, checking the key with Dodo at most once a day. */
+export async function requireAccount(key: unknown, deps: Deps, opts: { force?: boolean } = {}): Promise<Account> {
+  const license = typeof key === 'string' ? key.trim() : '';
+  if (!license || license.length > 200) throw new CloudError('no_license', 'This needs a Pro or Studio license', 403);
+  const { db } = deps;
+  const dodo = dodoClient(deps.env('DODO_API_KEY') ?? '', deps.env('DODO_API_BASE') || 'https://live.dodopayments.com', deps.fetch);
+  let account = await db.getAccount(license);
+
+  const checkedAt = account?.validated_at ? Date.parse(account.validated_at) : 0;
+  // Inactive keys are re-checked every time, so a renewed plan works again at once.
+  if (opts.force || !account || account.status !== 'active' || deps.now() - checkedAt > DAY) {
+    let valid: boolean | null = null;
+    try { valid = await dodo.isValid(license); } catch (e) { console.error('[license]', (e as Error).message); }
+
+    if (valid === null) {
+      // Dodo is unreachable: known, active customers keep working for a week.
+      if (!account || account.status !== 'active' || deps.now() - checkedAt > 7 * DAY) {
+        throw new CloudError('license_check', 'Your license could not be checked right now. Please try again in a minute.', 503);
+      }
+    } else if (!valid) {
+      if (account && account.status === 'active') await db.setStatus(license, 'inactive', true);
+      throw new CloudError('license_inactive', 'This license key is not active', 403);
+    } else {
+      // First sight of this key, or a row an older version created without knowing the plan.
+      if (!account || !account.validated_at) {
+        need(deps, 'DODO_API_KEY', 'License activation');
+        const record = await dodo.findKey(license);
+        const product = record && productResolver(deps.env)(record.product_id);
+        if (!record || product?.kind !== 'plan') {
+          throw new CloudError('license_unknown', product?.kind === 'topup'
+            ? 'This is a credit top-up code. Activate your Pro or Studio license first, then redeem it.'
+            : 'This key does not belong to a Pro or Studio plan', 403);
+        }
+        await db.linkAccount({
+          key: license, tier: product.tier, loraRuns: PLANS[product.tier].loraRuns, customerId: record.customer_id,
+          subscriptionId: record.subscription_id, email: await dodo.customerEmail(record.customer_id),
+        });
+      }
+      await db.setStatus(license, 'active', true);
+      account = await db.getAccount(license);
+    }
+  }
+  if (!account) throw new CloudError('license_unknown', 'This license key was not found', 403);
+
+  if (!account.next_credit_at || Date.parse(account.next_credit_at) <= deps.now()) {
+    const plan = PLANS[account.tier];
+    await db.accrue(license, plan.monthlyCredits, plan.loraRuns, ROLLOVER_MONTHS);
+    account = (await db.getAccount(license)) ?? account;
+  }
+  return account;
+}
+
+function balanceOf(a: Account) {
+  return {
+    tier: a.tier,
+    email: a.email,
+    subscription_credits: a.subscription_credits,
+    topup_credits: a.topup_credits,
+    monthly_credits: PLANS[a.tier].monthlyCredits,
+    next_credit_at: a.next_credit_at,
+    lora_runs_used: a.lora_runs_used,
+    lora_runs_limit: a.lora_runs_limit,
+  };
+}
+
+async function freshBalance(a: Account, deps: Deps) {
+  return balanceOf((await deps.db.getAccount(a.license_key)) ?? a);
+}
+
+async function daily(a: Account, kind: DailyKind, deps: Deps) {
+  if (!await deps.db.bumpUsage(a.license_key, kind, DAILY_LIMITS[kind])) {
+    throw new CloudError('daily_limit', 'You have reached the daily limit for this. It resets at midnight UTC.', 429);
+  }
+}
+
+// ── Building jobs ───────────────────────────────────────────────────────────
+
+interface Job { model: string; cost: number; input: Record<string, unknown> }
+
+async function measured(url: string, feature: Feature, what: string, deps: Deps): Promise<number> {
+  const seconds = mediaSeconds(await falClient('', deps.fetch).download(url));
+  if (seconds === null) throw new CloudError('bad_media', `The ${what} could not be read. Please try another file.`);
+  const max = FEATURES[feature].maxUnits;
+  if (seconds > max + 0.25) throw new CloudError('too_long', `The ${what} is ${seconds.toFixed(1)} s long; the limit is ${max} s`);
+  return Math.min(seconds, max);
+}
+
+async function buildJob(feature: Feature, p: Body, a: Account, deps: Deps): Promise<Job> {
+  const { model } = FEATURES[feature];
+  switch (feature) {
+    case 'panel': {
+      const prompt = cleanPrompt(text(p.prompt, 'prompt', 4000));
+      const cost = creditCost('panel');
+      if (!p.lora_url) return { model, cost, input: { prompt, image_size: cloudSize(p.width, p.height, a.tier === 'studio'), output_format: 'png' } };
+      const scale = Math.min(2, Math.max(0.1, Number(p.lora_scale) || 1));
+      return {
+        model: STYLE_PANEL_MODEL, cost,
+        input: { prompt, image_size: cloudSize(p.width, p.height, false), loras: [{ path: assertFalUrl(p.lora_url, 'Style'), scale }], output_format: 'png' },
+      };
+    }
+    case 'character_panel': {
+      const refs = (Array.isArray(p.reference_urls) ? p.reference_urls : []).slice(0, MAX_REFERENCES).map((u: unknown) => assertFalUrl(u, 'Character image'));
+      if (!refs.length) throw new CloudError('bad_request', 'A character image is required');
+      const who = refs.length === 1 ? 'the character shown in image 1' : `the characters shown in images 1 to ${refs.length}`;
+      return {
+        model, cost: creditCost('character_panel'),
+        input: {
+          prompt: `Create a new film storyboard frame with ${who}. Keep the face, hair, build and clothing the same as in the reference. Scene: ${cleanPrompt(text(p.prompt, 'prompt', 3500))}`,
+          image_urls: refs, image_size: cloudSize(p.width, p.height, a.tier === 'studio'), output_format: 'png',
+        },
+      };
+    }
+    case 'inpaint':
+      return {
+        model, cost: creditCost('inpaint'),
+        input: {
+          prompt: cleanPrompt(text(p.prompt, 'prompt', 3000)), image_url: assertFalUrl(p.image_url, 'Image'),
+          mask_image_url: assertFalUrl(p.mask_url, 'Mask'), strength: 1, output_format: 'png',
+        },
+      };
+    case 'pose':
+      return {
+        model, cost: creditCost('pose'),
+        input: {
+          prompt: `Image 2 is a pose skeleton. Redraw image 1 so that its main character takes exactly the pose of that skeleton. Keep the same character, clothing, background, lighting, framing and drawing style as image 1. Do not draw the skeleton. ${cleanPrompt(String(p.prompt ?? '')).slice(0, 1500)}`.trim(),
+          image_urls: [assertFalUrl(p.image_url, 'Image'), assertFalUrl(p.pose_url, 'Pose')], output_format: 'png',
+        },
+      };
+    case 'motion':
+      return {
+        model, cost: creditCost('motion'),
+        input: {
+          prompt: cleanPrompt(text(p.prompt, 'prompt', 3000)), image_url: assertFalUrl(p.image_url, 'Image'),
+          resolution: '768P', duration: 5, generate_audio: true, enable_safety_checker: true,
+        },
+      };
+    case 'motion_premium':
+      return {
+        model, cost: creditCost('motion_premium'),
+        input: {
+          prompt: cleanPrompt(text(p.prompt, 'prompt', 3000)), image_url: assertFalUrl(p.image_url, 'Image'),
+          resolution: '720p', duration: 5,
+        },
+      };
+    case 'motion_transfer': {
+      const image_url = assertFalUrl(p.image_url, 'Image');
+      const video_url = assertFalUrl(p.video_url, 'Video');
+      const seconds = await measured(video_url, feature, 'video', deps);
+      return { model, cost: creditCost(feature, seconds), input: { image_url, video_url, prompt: cleanPrompt(String(p.prompt ?? '')).slice(0, 2000) } };
+    }
+    case 'lipsync': {
+      const image_url = assertFalUrl(p.image_url, 'Image');
+      const audio_url = assertFalUrl(p.audio_url, 'Voice line');
+      const seconds = await measured(audio_url, feature, 'voice line', deps);
+      const prompt = cleanPrompt(String(p.prompt ?? '')).slice(0, 1000);
+      return { model, cost: creditCost(feature, seconds), input: { image_url, audio_url, ...(prompt ? { prompt } : {}) } };
+    }
+    case 'lora': {
+      if (a.tier !== 'studio') throw new CloudError('studio_only', 'Style training needs a Studio plan', 403);
+      const trigger = text(p.trigger_word, 'Trigger word', 60);
+      return {
+        model, cost: creditCost('lora'),
+        input: { images_data_url: assertFalUrl(p.data_url, 'Training images'), trigger_phrase: trigger, auto_captioning: 'Style', steps: 800 },
+      };
+    }
+    default:
+      throw new CloudError('bad_request', `Unknown feature: ${feature}`);
+  }
+}
+
+function resultOf(feature: string, out: Record<string, any>): Record<string, unknown> {
+  if (Array.isArray(out.has_nsfw_concepts) && out.has_nsfw_concepts[0] === true) {
+    throw new CloudError('blocked', 'The image was blocked by the content filter. Try a different description.');
+  }
+  const url = feature === 'lora' ? out.lora_file?.url : out.video?.url ?? out.images?.[0]?.url ?? out.image?.url;
+  if (!url) throw new CloudError('provider', 'The service finished without a result');
+  return { url };
+}
+
+// ── Actions ─────────────────────────────────────────────────────────────────
+
+export async function submit(feature: Feature, params: Body, account: Account, deps: Deps) {
+  if (!FEATURES[feature] || feature === 'voice') throw new CloudError('bad_request', `Unknown feature: ${feature}`);
+  const fal = falClient(need(deps, 'FAL_API_KEY', FEATURES[feature].label), deps.fetch);
+  const job = await buildJob(feature, params ?? {}, account, deps);
+  const id = await take(account, feature, job.cost, job.model, deps);
+  try {
+    const urls = await fal.submit(job.model, job.input, feature === 'lora');
+    await deps.db.updateGeneration(id, { status: 'running', ...urls });
+  } catch (e) {
+    await deps.db.refund(id, 'failed', (e as Error).message);
+    throw e;
+  }
+  return { generation_id: id, cost: job.cost, balance: await freshBalance(account, deps) };
+}
+
+async function take(a: Account, feature: Feature, cost: number, model: string, deps: Deps): Promise<string> {
+  const r = await deps.db.reserve(a.license_key, feature, cost, model);
+  if ('id' in r) return r.id;
+  if (r.error === 'lora_limit') throw new CloudError('lora_limit', 'You have used all style trainings for this month', 402);
+  const now = await freshBalance(a, deps);
+  throw new CloudError('insufficient_credits', `This needs ${cost} credits and you have ${now.subscription_credits + now.topup_credits}`, 402);
+}
+
+export async function status(id: string, account: Account, deps: Deps) {
+  const g = await deps.db.getGeneration(id, account.license_key);
+  if (!g) throw new CloudError('not_found', 'This generation was not found', 404);
+  if (g.status === 'running') {
+    const fal = falClient(need(deps, 'FAL_API_KEY', 'Generation'), deps.fetch);
+    const s = await fal.poll({ status_url: g.status_url!, response_url: g.response_url! });
+    if (s.state === 'queued' || s.state === 'running') return { status: s.state, position: 'position' in s ? s.position : undefined };
+    try {
+      if (s.state !== 'done') throw new Error(s.state === 'gone' ? 'The job no longer exists at the provider' : s.error);
+      const result = resultOf(g.feature, s.output);
+      await deps.db.complete(g.id, result);
+    } catch (e) {
+      await deps.db.refund(g.id, 'failed', (e as Error).message);
+    }
+  }
+  const done = (await deps.db.getGeneration(id, account.license_key)) as Generation;
+  return {
+    status: done.status === 'reserved' ? 'queued' : done.status,
+    result: done.result ?? undefined,
+    error: done.error ?? undefined,
+    refunded: done.status === 'failed' || done.status === 'canceled',
+    balance: await freshBalance(account, deps),
+  };
+}
+
+export async function cancel(id: string, account: Account, deps: Deps) {
+  const g = await deps.db.getGeneration(id, account.license_key);
+  if (!g) throw new CloudError('not_found', 'This generation was not found', 404);
+  let refunded = false;
+  if (g.status === 'running') {
+    const fal = falClient(need(deps, 'FAL_API_KEY', 'Generation'), deps.fetch);
+    if (await fal.cancel(g.cancel_url) === 'canceled') refunded = await deps.db.refund(id, 'canceled', 'Canceled');
+  }
+  return { refunded, balance: await freshBalance(account, deps) };
+}
+
+async function parse(b: Body, a: Account, deps: Deps) {
+  const key = need(deps, 'DEEPSEEK_API_KEY', 'Cloud script reading');
+  const screenplay = b.kind === 'screenplay';
+  const system = text(b.system_prompt, 'system_prompt', 24000);
+  const user = text(b.text, 'text', screenplay ? 60000 : 4000);
+  await daily(a, 'parse', deps);
+  const r = await deps.fetch('https://api.deepseek.com/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: DEEPSEEK_MODEL, thinking: { type: 'disabled' }, response_format: { type: 'json_object' },
+      temperature: 0.2, max_tokens: screenplay ? 8000 : 1000,
+      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+    }),
+  });
+  if (!r.ok) throw new CloudError('provider', `Script reading failed (${r.status})`, 502);
+  const j = await r.json();
+  const content = j.choices?.[0]?.message?.content;
+  if (!content) throw new CloudError('provider', 'Script reading returned nothing', 502);
+  if (j.choices[0].finish_reason === 'length') throw new CloudError('too_long', 'This scene is too long to read in one go. Try a shorter section.');
+  return { content };
+}
+
+async function describeMotion(b: Body, a: Account, deps: Deps) {
+  const key = need(deps, 'GEMINI_API_KEY', 'Video analysis');
+  const frames = (Array.isArray(b.frames) ? b.frames : []).slice(0, 8).filter((f: unknown) => typeof f === 'string' && f.length < 1_500_000);
+  if (!frames.length) throw new CloudError('bad_request', 'No video frames were sent');
+  const prompt = text(b.prompt, 'prompt', 6000);
+  await daily(a, 'describe', deps);
+  const r = await deps.fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+    body: JSON.stringify({
+      contents: [{ parts: [...frames.map((data: string) => ({ inlineData: { mimeType: 'image/jpeg', data } })), { text: prompt }] }],
+      // Thinking counts towards this limit, so leave room for the answer.
+      generationConfig: { maxOutputTokens: 4096, temperature: 0.2 },
+    }),
+  });
+  if (!r.ok) throw new CloudError('provider', `Video analysis failed (${r.status})`, 502);
+  const parts = (await r.json()).candidates?.[0]?.content?.parts ?? [];
+  const description = parts.filter((x: any) => !x.thought).map((x: any) => x.text ?? '').join('').trim();
+  if (!description) throw new CloudError('provider', 'Video analysis returned nothing', 502);
+  return { description };
+}
+
+async function cloneVoice(b: Body, a: Account, deps: Deps) {
+  if (a.tier !== 'studio') throw new CloudError('studio_only', 'Voice cloning needs a Studio plan', 403);
+  const key = need(deps, 'CARTESIA_API_KEY', 'Voice cloning');
+  const name = text(b.name, 'name', 80);
+  const url = assertFalUrl(b.audio_url, 'Voice sample');
+  await daily(a, 'clone', deps);
+  const bytes = await falClient('', deps.fetch).download(url);
+  const form = new FormData();
+  form.append('clip', new Blob([bytes as BlobPart], { type: 'audio/wav' }), 'sample.wav');
+  form.append('name', name);
+  form.append('language', /^[a-z]{2}$/.test(b.language) ? b.language : 'en');
+  const r = await deps.fetch('https://api.cartesia.ai/voices/clone', {
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Cartesia-Version': CARTESIA_VERSION }, body: form,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.id) throw new CloudError('provider', `Voice cloning failed (${r.status}): ${String(j.message ?? j.error ?? 'no details').slice(0, 200)}`, 502);
+  return { voice_id: j.id };
+}
+
+async function speak(b: Body, a: Account, deps: Deps) {
+  const key = need(deps, 'CARTESIA_API_KEY', 'Cloned voices');
+  const voice = text(b.voice_id, 'voice_id', 100);
+  const line = text(b.text, 'text', FEATURES.voice.maxUnits * 150);
+  const id = await take(a, 'voice', creditCost('voice', line.length / 150), FEATURES.voice.model, deps);
+  try {
+    const r = await deps.fetch('https://api.cartesia.ai/tts/bytes', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Cartesia-Version': CARTESIA_VERSION, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model_id: CARTESIA_MODEL, transcript: line, voice, language: /^[a-z]{2}$/.test(b.language) ? b.language : 'en',
+        output_format: { container: 'wav', encoding: 'pcm_s16le', sample_rate: 44100 },
+      }),
+    });
+    if (!r.ok) throw new CloudError('provider', `The voice service refused the request (${r.status})`, 502);
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    if (bytes.length < 1024) throw new CloudError('provider', 'The voice service returned an empty file', 502);
+    await deps.db.complete(id, {});
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { audio_base64: btoa(bin), balance: await freshBalance(a, deps) };
+  } catch (e) {
+    await deps.db.refund(id, 'failed', (e as Error).message);
+    throw e;
+  }
+}
+
+async function redeem(b: Body, a: Account, deps: Deps) {
+  const code = text(b.code, 'Code', 200);
+  const dodo = dodoClient(need(deps, 'DODO_API_KEY', 'Redeeming codes'), deps.env('DODO_API_BASE') || 'https://live.dodopayments.com', deps.fetch);
+  const record = await dodo.findKey(code);
+  const product = record && productResolver(deps.env)(record.product_id);
+  if (!record || record.status !== 'active' || product?.kind !== 'topup') throw new CloudError('bad_code', 'This is not a valid top-up code');
+  const { credits } = TOPUPS[product.pack];
+  // Same reference as the payment webhook, so one purchase can never be credited twice.
+  if (!await deps.db.addTopup(a.license_key, credits, `payment:${record.payment_id ?? record.id}`)) {
+    throw new CloudError('already_used', 'These credits were already added to an account');
+  }
+  return { credits, balance: await freshBalance(a, deps) };
+}
+
+/** Routes one request. Throws CloudError for anything the user should be told. */
+export async function handleCloud(b: Body, deps: Deps): Promise<Record<string, unknown>> {
+  const account = await requireAccount(b.license_key, deps, { force: b.action === 'activate' });
+  switch (b.action) {
+    case 'activate':
+    case 'balance': {
+      const open = await deps.db.openGenerations(account.license_key, new Date(deps.now() - 10 * 60 * 1000).toISOString());
+      for (const g of open) {
+        if (g.status === 'reserved') await deps.db.refund(g.id, 'failed', 'The job was never started');
+        // Settles the job, which returns the credits if it failed.
+        else await status(g.id, account, deps).catch((e) => console.warn('[open job]', (e as Error).message));
+      }
+      return { balance: open.length ? await freshBalance(account, deps) : balanceOf(account) };
+    }
+    case 'upload_url': {
+      if (!UPLOAD_TYPES.has(b.content_type)) throw new CloudError('bad_request', 'This file type is not supported');
+      const fal = falClient(need(deps, 'FAL_API_KEY', 'Uploading'), deps.fetch);
+      await daily(account, 'upload', deps);
+      const name = String(b.file_name ?? 'file').replace(/[^\w.-]/g, '_').slice(-80);
+      const { upload_url, file_url } = await fal.createUpload(b.content_type, name);
+      return { upload_url, file_url };
+    }
+    case 'submit': return await submit(b.feature, b.params, account, deps);
+    case 'status': return await status(text(b.generation_id, 'generation_id', 64), account, deps);
+    case 'cancel': return await cancel(text(b.generation_id, 'generation_id', 64), account, deps);
+    case 'parse': return await parse(b, account, deps);
+    case 'describe_motion': return await describeMotion(b, account, deps);
+    case 'clone_voice': return await cloneVoice(b, account, deps);
+    case 'speak': return await speak(b, account, deps);
+    case 'redeem_topup': return await redeem(b, account, deps);
+    default: throw new CloudError('bad_request', 'Unknown action');
+  }
+}

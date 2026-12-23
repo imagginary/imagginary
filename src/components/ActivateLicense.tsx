@@ -1,13 +1,26 @@
 import React, { useState, useCallback } from 'react';
 import { X, Loader2, CheckCircle, AlertCircle, Star, Zap, ExternalLink } from 'lucide-react';
 import { License } from '../types';
-import { licenseService, CREDIT_POOLS } from '../services/LicenseService';
+import { licenseService, creditCost, PLANS, ROLLOVER_MONTHS } from '../services/LicenseService';
+import type { TopupPack } from '../services/LicenseService';
+import { TOPUPS } from '../../supabase/functions/_shared/pricing';
+import { useCredits } from '../hooks/useCredits';
 import CreditUsageBar from './CreditUsageBar';
 
 interface ActivateLicenseProps {
   currentLicense: License | null;
   onLicenseChange: () => void;
   onClose: () => void;
+}
+
+const n = (value: number) => value.toLocaleString('en-US');
+const perMonth = (annualUsd: number) => (annualUsd / 12).toFixed(2);
+const clips = (tier: 'pro' | 'studio') => Math.floor(PLANS[tier].monthlyCredits / creditCost('motion'));
+
+/** Opens a checkout page and returns the reason if it could not. */
+async function checkout(item: Parameters<typeof licenseService.openCheckout>[0]): Promise<string | null> {
+  const result = await licenseService.openCheckout(item);
+  return result.success ? null : result.error ?? 'The checkout page could not be opened';
 }
 
 function TierBadge({ tier }: { tier: 'pro' | 'studio' }) {
@@ -82,7 +95,7 @@ function CommunityView({ onLicenseChange, onClose }: { onLicenseChange: () => vo
         {/* Pro */}
         <div
           className="rounded-xl border border-imagginary-800/50 bg-imagginary-950/30 p-4 flex flex-col gap-3 cursor-pointer hover:border-imagginary-600 transition-colors"
-          onClick={() => licenseService.openCheckout(billingCycle === 'annual' ? 'pro_annual' : 'pro')}
+          onClick={async () => setError(await checkout(billingCycle === 'annual' ? 'pro_annual' : 'pro'))}
         >
           <div>
             <div className="flex items-center gap-1.5 mb-1">
@@ -91,28 +104,27 @@ function CommunityView({ onLicenseChange, onClose }: { onLicenseChange: () => vo
             </div>
             {billingCycle === 'monthly' ? (
               <p className="text-xl font-bold text-gray-100">
-                $19<span className="text-sm font-normal text-gray-500">/mo</span>
+                ${PLANS.pro.monthlyUsd}<span className="text-sm font-normal text-gray-500">/mo</span>
               </p>
             ) : (
               <div>
                 <p className="text-xl font-bold text-gray-100">
-                  $15.83<span className="text-sm font-normal text-gray-500">/mo</span>
+                  ${perMonth(PLANS.pro.annualUsd)}<span className="text-sm font-normal text-gray-500">/mo</span>
                 </p>
-                <p className="text-xs text-gray-600 mt-0.5">billed $190/yr</p>
+                <p className="text-xs text-gray-600 mt-0.5">billed ${PLANS.pro.annualUsd}/yr</p>
               </div>
             )}
           </div>
           <ul className="space-y-1 text-[11px] text-gray-400">
-            <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-imagginary-500 shrink-0 mt-px" />532 credits/month ($5.32 value)</li>
-            <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-imagginary-500 shrink-0 mt-px" />Director's Eye inpainting</li>
-            <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-imagginary-500 shrink-0 mt-px" />Character-consistent panels</li>
+            <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-imagginary-500 shrink-0 mt-px" />{n(PLANS.pro.monthlyCredits)} credits/month — that is {n(PLANS.pro.monthlyCredits)} panels or {clips('pro')} motion clips</li>
+            <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-imagginary-500 shrink-0 mt-px" />Unused credits roll over up to {ROLLOVER_MONTHS} months</li>
+            <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-imagginary-500 shrink-0 mt-px" />Character-consistent panels + region edits</li>
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-imagginary-500 shrink-0 mt-px" />Lip sync + motion clips</li>
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-imagginary-500 shrink-0 mt-px" />Style Vault Pro styles</li>
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-imagginary-500 shrink-0 mt-px" />Pose Engine + Voice Layer</li>
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-imagginary-500 shrink-0 mt-px" />PDF + FCPXML export</li>
           </ul>
           <button
-            onClick={(e) => e.stopPropagation()}
             className="mt-auto flex items-center justify-center gap-1.5 w-full px-3 py-2 rounded-lg text-xs font-semibold bg-imagginary-600 hover:bg-imagginary-500 text-black transition-colors"
           >
             <ExternalLink className="w-3 h-3" />
@@ -123,7 +135,7 @@ function CommunityView({ onLicenseChange, onClose }: { onLicenseChange: () => vo
         {/* Studio */}
         <div
           className="rounded-xl border border-violet-800/50 bg-violet-950/20 p-4 flex flex-col gap-3 cursor-pointer hover:border-violet-600 transition-colors"
-          onClick={() => licenseService.openCheckout(billingCycle === 'annual' ? 'studio_annual' : 'studio')}
+          onClick={async () => setError(await checkout(billingCycle === 'annual' ? 'studio_annual' : 'studio'))}
         >
           <div>
             <div className="flex items-center gap-1.5 mb-1">
@@ -132,27 +144,26 @@ function CommunityView({ onLicenseChange, onClose }: { onLicenseChange: () => vo
             </div>
             {billingCycle === 'monthly' ? (
               <p className="text-xl font-bold text-gray-100">
-                $79<span className="text-sm font-normal text-gray-500">/mo</span>
+                ${PLANS.studio.monthlyUsd}<span className="text-sm font-normal text-gray-500">/mo</span>
               </p>
             ) : (
               <div>
                 <p className="text-xl font-bold text-gray-100">
-                  $65.83<span className="text-sm font-normal text-gray-500">/mo</span>
+                  ${perMonth(PLANS.studio.annualUsd)}<span className="text-sm font-normal text-gray-500">/mo</span>
                 </p>
-                <p className="text-xs text-gray-600 mt-0.5">billed $790/yr</p>
+                <p className="text-xs text-gray-600 mt-0.5">billed ${PLANS.studio.annualUsd}/yr</p>
               </div>
             )}
           </div>
           <ul className="space-y-1 text-[11px] text-gray-400">
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />Everything in Pro</li>
-            <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />2,239 credits/month ($22.39 value)</li>
+            <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />{n(PLANS.studio.monthlyCredits)} credits/month — that is {n(PLANS.studio.monthlyCredits)} panels or {clips('studio')} motion clips</li>
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />Shared Studio collaboration</li>
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />Custom voice cloning</li>
             <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />Broadcast resolution (1536×864)</li>
-            <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />Brand style training — train on your own visual references</li>
+            <li className="flex items-start gap-1.5"><CheckCircle className="w-3 h-3 text-violet-500 shrink-0 mt-px" />Train your own styles, {PLANS.studio.loraRuns} a month</li>
           </ul>
           <button
-            onClick={(e) => e.stopPropagation()}
             className="mt-auto flex items-center justify-center gap-1.5 w-full px-3 py-2 rounded-lg text-xs font-semibold bg-violet-700 hover:bg-violet-600 text-white transition-colors"
           >
             <ExternalLink className="w-3 h-3" />
@@ -216,13 +227,14 @@ function ActivatedView({ license, onLicenseChange, onClose }: {
   const [topupCode, setTopupCode] = useState('');
   const [topupLoading, setTopupLoading] = useState(false);
   const [topupResult, setTopupResult] = useState<string | null>(null);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
   const tier = license.tier === 'studio' ? 'studio' : 'pro';
-  const balance = licenseService.getBalance();
+  const balance = useCredits();
   const subCredits = balance.subscriptionCredits;
   const topUpCredits = balance.topUpCredits;
   const daysUntilNext = licenseService.getDaysUntilNextCredit();
-  const monthlyPool = CREDIT_POOLS[tier];
+  const monthlyPool = PLANS[tier].monthlyCredits;
 
   const handleDeactivate = useCallback(async () => {
     setDeactivating(true);
@@ -234,17 +246,15 @@ function ActivatedView({ license, onLicenseChange, onClose }: {
   const handleRedeemTopup = useCallback(async () => {
     setTopupLoading(true);
     setTopupResult(null);
-    const result = await window.electronAPI!.validateTopup(topupCode.trim());
-    if (result.valid) {
-      await licenseService.addTopUpCredits(result.credits);
-      setTopupResult(`✓ ${result.credits} credits added to your account`);
+    const result = await licenseService.redeemTopup(topupCode.trim());
+    if (result.success) {
+      setTopupResult(`✓ ${n(result.credits ?? 0)} credits added to your account`);
       setTopupCode('');
-      onLicenseChange();
     } else {
       setTopupResult(`✗ ${result.error}`);
     }
     setTopupLoading(false);
-  }, [topupCode, onLicenseChange]);
+  }, [topupCode]);
 
   return (
     <div className="p-6 space-y-5">
@@ -259,7 +269,7 @@ function ActivatedView({ license, onLicenseChange, onClose }: {
 
       <div className="text-xs text-gray-400 bg-gray-800/50 rounded-lg p-3 mb-4">
         <p className="text-amber-400 font-medium mb-1">✦ Cloud generation is active</p>
-        <p>Every panel now generates via FLUX.1 Schnell in the cloud — no downloads needed. Credits are spent per generation.</p>
+        <p>Panels, edits, motion and lip sync now run in the cloud, with nothing to install. If a job fails, its credits come back.</p>
       </div>
 
       {/* Credit balance */}
@@ -267,9 +277,9 @@ function ActivatedView({ license, onLicenseChange, onClose }: {
         <div className="space-y-1">
           <div className="flex justify-between text-[10px]">
             <span className="text-gray-400">
-              {subCredits} subscription{topUpCredits > 0 ? ` + ${topUpCredits} top-up = ${subCredits + topUpCredits}` : ''} credits
+              {n(subCredits)} plan{topUpCredits > 0 ? ` + ${n(topUpCredits)} top-up = ${n(subCredits + topUpCredits)}` : ''} credits
             </span>
-            <span className="text-gray-600">+{monthlyPool} in {daysUntilNext}d</span>
+            <span className="text-gray-600">+{n(monthlyPool)}{daysUntilNext !== null ? ` in ${daysUntilNext}d` : ' every month'}</span>
           </div>
           <CreditUsageBar showCosts={false} />
         </div>
@@ -278,24 +288,22 @@ function ActivatedView({ license, onLicenseChange, onClose }: {
         <div className="space-y-2 pt-3 border-t border-gray-800">
           <p className="text-[10px] text-gray-500 font-medium uppercase tracking-wide">Buy more credits</p>
           <div className="grid grid-cols-3 gap-2">
-            {[
-              { pack: 'starter'  as const, credits: 300,  price: '$3.99' },
-              { pack: 'standard' as const, credits: 800,  price: '$9.99' },
-              { pack: 'power'    as const, credits: 2000, price: '$21.99' },
-            ].map(({ pack, credits, price }) => (
+            {(Object.keys(TOPUPS) as TopupPack[]).map((pack) => (
               <button
                 key={pack}
-                onClick={() => licenseService.openTopupCheckout(pack)}
+                onClick={async () => setCheckoutError(await checkout(pack))}
                 className="flex flex-col items-center gap-1 py-2.5 px-2 bg-gray-800 hover:bg-gray-700 border border-gray-700 hover:border-gray-600 rounded-lg transition-colors"
               >
-                <span className="text-xs font-medium text-gray-200">{credits}</span>
+                <span className="text-xs font-medium text-gray-200">{n(TOPUPS[pack].credits)}</span>
                 <span className="text-[9px] text-gray-500">credits</span>
-                <span className="text-[10px] text-amber-400 font-medium">{price}</span>
+                <span className="text-[10px] text-amber-400 font-medium">${TOPUPS[pack].usd}</span>
               </button>
             ))}
           </div>
-          <p className="text-[9px] text-gray-700">Credits never expire. After purchase, redeem with the code Dodo emails you.</p>
+          <p className="text-[9px] text-gray-700">Top-up credits never expire. After buying, enter the code you get by email below.</p>
         </div>
+
+        {checkoutError && <p className="text-[10px] text-red-400">{checkoutError}</p>}
 
         {/* Top-up redemption */}
         <div>
@@ -335,17 +343,17 @@ function ActivatedView({ license, onLicenseChange, onClose }: {
         <div className="border border-violet-500/30 rounded-xl p-4 bg-violet-500/5">
           <div className="flex items-center gap-2 mb-2">
             <span className="text-violet-400 font-semibold text-sm">✦ Upgrade to Studio</span>
-            <span className="text-xs bg-violet-500/20 text-violet-300 px-2 py-0.5 rounded-full">$79/mo</span>
+            <span className="text-xs bg-violet-500/20 text-violet-300 px-2 py-0.5 rounded-full">${PLANS.studio.monthlyUsd}/mo</span>
           </div>
           <ul className="text-xs text-gray-400 space-y-1 mb-3">
-            <li>· 2,239 credits/month (4.2× more than Pro)</li>
+            <li>· {n(PLANS.studio.monthlyCredits)} credits/month ({PLANS.studio.monthlyCredits / PLANS.pro.monthlyCredits}× more than Pro)</li>
             <li>· Shared Studio — real-time collaboration</li>
             <li>· Custom voice cloning</li>
             <li>· Broadcast resolution (1536×864)</li>
-            <li>· Brand style training — train on your own visual references</li>
+            <li>· Train your own styles, {PLANS.studio.loraRuns} a month</li>
           </ul>
           <button
-            onClick={() => licenseService.openCheckout('studio')}
+            onClick={async () => setCheckoutError(await checkout('studio'))}
             className="w-full py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-sm font-medium transition-colors"
           >
             Upgrade to Studio →
