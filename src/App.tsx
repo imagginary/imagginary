@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import TitleBar from './components/TitleBar';
 import ScriptReader from './components/ScriptReader';
 import StylePicker from './components/StylePicker';
@@ -11,6 +11,9 @@ import VideoTransfer from './components/VideoTransfer';
 import VoiceStudio from './components/VoiceStudio';
 import ActivateLicense from './components/ActivateLicense';
 import SettingsModal from './components/SettingsModal';
+import LocalSetupBar from './components/LocalSetupBar';
+import { useLocalSetup } from './hooks/useLocalSetup';
+import { localDrawing } from './services/localDrawing';
 import SharedStudioPanel from './components/SharedStudioPanel';
 import ShareProjectModal from './components/ShareProjectModal';
 import SharedStudioOnboarding from './components/SharedStudioOnboarding';
@@ -168,8 +171,6 @@ export default function App() {
   const [showStylePicker, setShowStylePicker] = useState(false);
   const [showLoraTrainer, setShowLoraTrainer] = useState(false);
   const [customStylesLoaded, setCustomStylesLoaded] = useState(false);
-  // Phase 14 — true when the main process auto-started Ollama + ComfyUI successfully
-  const [servicesAutoStarted, setServicesAutoStarted] = useState(false);
   // License
   const [license, setLicense] = useState<License | null>(null);
   useCredits(); // redraw when the plan or the balance changes
@@ -178,10 +179,16 @@ export default function App() {
   const tierAccent = TIER_COLORS[currentTier].accent;
   const [showActivateLicense, setShowActivateLicense] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  // Model recovery banner
-  const [modelMissing, setModelMissing] = useState(false);
-  const [modelDownloading, setModelDownloading] = useState(false);
-  const [modelDownloadPct, setModelDownloadPct] = useState(0);
+  // Drawing on this computer. `modelMissing` is null until the engine was asked.
+  const [modelMissing, setModelMissing] = useState<boolean | null>(null);
+  const [localBarHidden, setLocalBarHidden] = useState(false);
+  const setup = useLocalSetup();
+  const drawing = localDrawing(setup, serviceStatus, modelMissing, isPro);
+  // Pro and Studio only see it when they asked for local drawing.
+  const showLocalBar = !localBarHidden && !drawing.ready && (isPro ? setup.download : setup.phase !== 'off' || !drawing.busy);
+  const shownStatus: ServiceStatus = setup.phase === 'working'
+    ? { ollama: serviceStatus.ollama === 'connected' ? 'connected' : 'checking', comfyui: serviceStatus.comfyui === 'connected' ? 'connected' : 'checking' }
+    : serviceStatus;
   // Pro model upgrade banner
   const [proModelInstalled, setProModelInstalled] = useState(false);
   const [proModelDownloading, setProModelDownloading] = useState(false);
@@ -221,18 +228,6 @@ export default function App() {
   const [estimatedGenerationSeconds, setEstimatedGenerationSeconds] = useState<number | null>(null);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedPath = useRef<string | null>(null);
-
-  // ── Phase 14: read auto-start result from main process ──────────────────────
-  useEffect(() => {
-    if (!window.electronAPI?.getServiceLaunchStatus) return;
-    window.electronAPI.getServiceLaunchStatus().then((status) => {
-      if (!status?.autoStartAttempted) return;
-      const bothOk =
-        (status.ollama === 'started' || status.ollama === 'external') &&
-        (status.comfyui === 'started' || status.comfyui === 'external');
-      setServicesAutoStarted(bothOk);
-    });
-  }, []);
 
   // ── Telemetry init ───────────────────────────────────────────────────────────
   useEffect(() => {
@@ -322,14 +317,32 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
-  // ── Model health check — show recovery banner if ComfyUI has no checkpoints ──
+  // Every finished part of the setup is used at once, not at the next poll.
+  useLayoutEffect(() => {
+    setServiceStatus((s) => ({ ollama: s.ollama === 'connected' ? s.ollama : 'checking', comfyui: s.comfyui === 'connected' ? s.comfyui : 'checking' }));
+    checkServicesRef.current?.();
+  }, [setup.phase, setup.step]);
+
+  // ── Has the drawing engine a model? ───────────────────────────────────────────
   useEffect(() => {
-    if (serviceStatus.comfyui !== 'connected') return;
+    if (serviceStatus.comfyui !== 'connected') { setModelMissing(null); return; }
     comfyUIService.getAvailableCheckpoints().then((checkpoints) => {
       setModelMissing(checkpoints.length === 0);
       setProModelInstalled(checkpoints.some((c) => /realvisxl/i.test(c)));
-    }).catch(() => { /* Can't determine — leave banner hidden */ });
-  }, [serviceStatus.comfyui]);
+    }).catch(() => setModelMissing(false)); // cannot tell: do not stand in the way
+  }, [serviceStatus.comfyui, setup.phase]);
+
+  // ── Drawing on this computer ──────────────────────────────────────────────────
+  /** The panel that waits for the setup, so its message goes away when drawing works. */
+  const blocked = useRef(false);
+  const wasBusy = useRef(false);
+  useEffect(() => { setLocalBarHidden(false); }, [setup.phase]);
+  useEffect(() => {
+    if (setup.phase === 'working' && setup.download) wasBusy.current = true;
+    if (!drawing.ready) return;
+    if (blocked.current) { blocked.current = false; setProgress((p) => (p?.waiting ? null : p)); }
+    if (wasBusy.current && setup.phase === 'ready') { wasBusy.current = false; showToast('Drawing on this computer is ready.'); }
+  }, [drawing.ready, setup.phase, setup.download]);
 
   // ── Auto-save ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -389,7 +402,7 @@ export default function App() {
   /** Full character creation flow: ComfyUI portrait generation */
   async function handleCreateCharacter(name: string, description: string) {
     if (serviceStatus.comfyui !== 'connected' && !isPro) {
-      setCharProgress({ characterId: '', stage: 'error', message: 'ComfyUI is not running', error: 'ComfyUI must be running to generate a character reference. Check the status indicators in the top bar.' });
+      setCharProgress({ characterId: '', stage: 'error', message: drawing.title, error: `Characters need it for their picture. ${drawing.text}` });
       return;
     }
 
@@ -463,9 +476,12 @@ export default function App() {
   ) {
     if (!description.trim()) return;
     // Pro and Studio read and draw shots in the cloud. The free app needs both local engines.
-    if (!isPro && (serviceStatus.ollama !== 'connected' || serviceStatus.comfyui !== 'connected')) {
-      const missing = serviceStatus.ollama !== 'connected' ? 'Ollama' : 'ComfyUI';
-      setProgress({ panelId, status: 'error', progress: 0, message: `${missing} is not running`, error: `Start ${missing} and try again, or check its address in Settings → Advanced.` });
+    if (!isPro && !drawing.ready) {
+      // Keep what was written. A changed description has to be read again before it is drawn.
+      const panel = panelOverride ?? project.panels.find((p) => p.id === panelId);
+      if (panel?.shotDescription !== description) updatePanel(panelId, { shotDescription: description, ownSettings: ownSettings(panel), structuredPrompt: null });
+      blocked.current = true;
+      setProgress({ panelId, status: 'error', waiting: true, progress: 0, message: drawing.title, error: `Your shot is saved. ${drawing.text}` });
       return;
     }
 
@@ -1003,6 +1019,11 @@ export default function App() {
     }));
     setActivePanelId(firstNewPanelId);
 
+    if (!isPro && !drawing.ready) { // one message, not one for every shot
+      await generate(firstNewPanelId, newPanels[0].shotDescription, undefined, undefined, newPanels[0]);
+      return;
+    }
+
     // Generate sequentially — one at a time because ComfyUI processes one job at a time
     const run = stops.current;
     for (let i = 0; i < newPanels.length; i++) {
@@ -1366,8 +1387,8 @@ export default function App() {
     <div className="flex flex-col h-screen bg-gray-950 text-gray-100 overflow-hidden">
       {showWelcome && (
         <WelcomeFlow
-          serviceStatus={serviceStatus}
-          servicesAutoStarted={servicesAutoStarted}
+          drawing={drawing}
+          setup={setup}
           onRefreshServices={() => {
             setServiceStatus({ comfyui: 'checking', ollama: 'checking' });
             checkServicesRef.current?.();
@@ -1381,7 +1402,7 @@ export default function App() {
       )}
       <TitleBar
         projectTitle={project.title}
-        serviceStatus={serviceStatus}
+        serviceStatus={shownStatus}
         onNewProject={handleNewProject}
         onRenameProject={(title) => setProject((prev) => ({ ...prev, title, updatedAt: Date.now() }))}
         onSaveProject={handleSave}
@@ -1535,42 +1556,6 @@ export default function App() {
 
         {/* Center */}
         <div className="flex-1 flex flex-col min-h-0 min-w-0">
-          {modelMissing && (
-            <div className="mx-3 mt-2 shrink-0 bg-amber-900/30 border border-amber-700 rounded-lg p-3 flex items-center justify-between gap-3">
-              <p className="text-xs text-amber-300">
-                {modelDownloading
-                  ? `Downloading storyboard model… ${Number(modelDownloadPct).toFixed(1)}%`
-                  : 'Storyboard model not found. Download required to generate panels.'}
-              </p>
-              {!modelDownloading && (
-                <button
-                  onClick={async () => {
-                    if (!window.electronAPI) return;
-                    setModelDownloading(true);
-                    setModelDownloadPct(0);
-                    const cleanup = window.electronAPI.onDownloadModelProgress((data) => {
-                      setModelDownloadPct(data.pct);
-                    });
-                    const result = await window.electronAPI.downloadModels();
-                    cleanup();
-                    setModelDownloading(false);
-                    if (result.success) setModelMissing(false);
-                  }}
-                  className="text-xs bg-amber-700 hover:bg-amber-600 text-white px-3 py-1 rounded shrink-0"
-                >
-                  Download (2GB)
-                </button>
-              )}
-              {modelDownloading && (
-                <div className="w-32 bg-amber-900 rounded-full h-1.5 shrink-0">
-                  <div
-                    className="bg-amber-400 h-1.5 rounded-full transition-all"
-                    style={{ width: `${modelDownloadPct}%` }}
-                  />
-                </div>
-              )}
-            </div>
-          )}
           {isPro && serviceStatus.comfyui === 'connected' && !proModelInstalled && !modelMissing && !proBannerHidden && (
             <div className="mx-3 mt-2 shrink-0 bg-amber-900/30 border border-amber-700 rounded-lg p-3">
               <div className="flex items-center justify-between gap-3">
@@ -1641,13 +1626,17 @@ export default function App() {
             onCursorMove={isSharedSession ? handleCursorMove : undefined}
             collaboratorCursors={isSharedSession ? collaboratorCursors : undefined}
           />
+          {showLocalBar && (
+            <div className="px-6 pt-3 shrink-0 bg-gray-950/80">
+              <LocalSetupBar drawing={drawing} setup={setup} onHide={() => setLocalBarHidden(true)} />
+            </div>
+          )}
           <ShotInput
             value={shotInput}
             onChange={setShotInput}
             onGenerate={handleGenerate}
             onOptionsChange={setShotConstraints}
             isGenerating={activePanelId ? isPanelGenerating(activePanelId) : false}
-            serviceStatus={serviceStatus}
             disabled={false}
             isPro={isPro}
             estimatedSeconds={isPro ? null : estimatedGenerationSeconds}
@@ -1734,6 +1723,8 @@ export default function App() {
         <SettingsModal
           isPro={isPro}
           isStudio={licenseService.isStudio()}
+          drawing={drawing}
+          setup={setup}
           onClose={() => setShowSettings(false)}
         />
       )}

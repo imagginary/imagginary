@@ -196,6 +196,8 @@ export interface GenerationProgress {
   message: string;
   error?: string;
   errorLink?: { label: string; url: string };
+  /** Nothing went wrong: drawing on this computer is not ready yet. */
+  waiting?: boolean;
 }
 
 export interface CharacterGenerationProgress {

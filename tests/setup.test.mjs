@@ -1,0 +1,207 @@
+/** Drawing on the user's own computer: what is fetched, when, and what happens when it goes wrong. */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { stripTypeScriptTypes } from 'node:module';
+import { fetchMissing, isCompleteModel, streamDownload } from '../public/localSetup.mjs';
+import { localParts, tinyModel } from './helpers/localparts.mjs';
+
+const only = { skip: process.platform === 'win32' ? 'the stand-in programs need a Mac or Linux' : false };
+const messages = fs.readFileSync(new URL('../src/services/localDrawing.ts', import.meta.url), 'utf8');
+const { localDrawing } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(messages))}`);
+const main = fs.readFileSync(new URL('../public/electron.mjs', import.meta.url), 'utf8');
+
+test('the window opens before anything else is started', () => {
+  const start = main.slice(main.indexOf('app.whenReady()'));
+  assert.ok(start.indexOf('createMainWindow();') > 0);
+  assert.ok(start.indexOf('createMainWindow();') < start.indexOf('startLocalParts();'));
+  assert.doesNotMatch(start.slice(0, start.indexOf('createMainWindow();')), /await (?!startComfyUIProxy)/, 'the window waits for something');
+  assert.doesNotMatch(main, /Applications\/Ollama\.app/, 'the app writes into another app');
+});
+
+test('only people who draw on this computer get the big downloads', () => {
+  for (const [licensed, choice, done, downloads] of [
+    [false, undefined, false, true],  // free: the setup starts with the first start
+    [false, false, false, false],     // … unless they pressed Stop
+    [true, undefined, false, false],  // Pro and Studio: nothing unasked
+    [true, true, false, true],        // … but it goes on after a restart if they asked
+    [false, undefined, true, false],  // it was complete once: only start it
+    [true, true, true, false],
+  ]) assert.equal(fetchMissing({ licensed, choice, done }), downloads, JSON.stringify({ licensed, choice, done }));
+});
+
+test('starting without downloads fetches nothing at all', only, async (t) => {
+  const p = await localParts(t);
+  const s = await p.make().start();
+  assert.equal(s.phase, 'needed');
+  assert.deepEqual(p.web.requests, []);
+  assert.ok(!p.has('pulls') && !p.has('ComfyUI') && !p.has('.ollama'));
+});
+
+test('a first setup installs and starts all three parts, and says what it does', only, async (t) => {
+  const p = await localParts(t);
+  const s = await p.make().start({ download: true });
+  assert.equal(s.phase, 'ready', p.log.join('\n'));
+  assert.ok(isCompleteModel(p.model));
+  assert.ok(!p.has('ComfyUI/.imagginary-unfinished'));
+  const said = p.states.map((x) => `${x.step} ${x.message}`).join('\n');
+  for (const part of [/1 Downloading the script reader: 858 of 1,812 MB/, /2 Downloading the drawing engine/, /2 Installing the drawing engine: torch/, /3 Downloading the drawing model/]) assert.match(said, part);
+  assert.doesNotMatch(said, /Ollama|ComfyUI|pip|venv/, 'plain words only');
+
+  // The next start fetches nothing
+  const before = p.web.requests.length;
+  const again = p.make();
+  assert.equal((await again.start()).phase, 'ready');
+  assert.equal(p.web.requests.length, before);
+});
+
+test('stopping keeps what is there, and the next try goes on from it', only, async (t) => {
+  const p = await localParts(t);
+  p.put('pull', 'slow');
+  const setup = p.make();
+  const run = setup.start({ download: true });
+  while (!p.states.some((x) => /858 of/.test(x.message) || /0 of/.test(x.message))) await new Promise((r) => setTimeout(r, 10));
+  await setup.stop();
+  assert.equal((await run).phase, 'needed');
+  p.remove('pull');
+  assert.equal((await setup.start({ download: true })).phase, 'ready');
+});
+
+test('asking for the setup while the app is still starting its parts is not lost', only, async (t) => {
+  const p = await localParts(t);
+  const setup = p.make();
+  void setup.start();
+  assert.equal((await setup.start({ download: true })).phase, 'ready');
+});
+
+test('a broken connection continues where it stopped', only, async (t) => {
+  const p = await localParts(t);
+  p.web.cutAt = 50_000;
+  assert.equal((await p.make().start({ download: true })).phase, 'ready');
+  assert.ok(isCompleteModel(p.model));
+  const ranges = p.web.requests.filter(([u, r]) => u === '/files/model' && r).map(([, r]) => r);
+  assert.deepEqual(ranges, ['bytes=50000-']);
+});
+
+test('one part in trouble does not hold up the others, and Try again finishes the job', only, async (t) => {
+  const p = await localParts(t);
+  p.put('pull', 'fail');
+  const setup = p.make();
+  const s = await setup.start({ download: true });
+  assert.equal(s.phase, 'failed');
+  assert.match(s.error, /script reader could not be downloaded/);
+  assert.ok(isCompleteModel(p.model), 'the drawing model is there already');
+  p.remove('pull');
+  assert.equal((await setup.start({ download: true })).phase, 'ready');
+});
+
+test('the smaller reader is used when the big one cannot be downloaded', only, async (t) => {
+  const p = await localParts(t);
+  p.put('pull', 'fail-big');
+  assert.equal((await p.make().start({ download: true })).phase, 'ready');
+  assert.deepEqual(fs.readFileSync(path.join(p.home, 'pulls'), 'utf8').trim().split('\n'), ['qwen2.5:3b', 'qwen2.5:3b', 'qwen2.5:3b', 'qwen2.5:1.5b']);
+});
+
+test('an installation that broke off halfway is finished, not mistaken for a working one', only, async (t) => {
+  const p = await localParts(t);
+  p.put('pip-fails');
+  const setup = p.make();
+  const s = await setup.start({ download: true });
+  assert.equal(s.phase, 'failed');
+  assert.match(s.error, /drawing engine could not be installed/);
+  assert.equal((await p.make().start()).phase, 'needed');
+  p.remove('pip-fails');
+  assert.equal((await setup.start({ download: true })).phase, 'ready');
+});
+
+test('an engine that does not start is reported at once and repaired by Try again', only, async (t) => {
+  const p = await localParts(t);
+  const setup = p.make();
+  p.put('ComfyUI/main.py'); // left by an older version, without its packages
+  p.put('ComfyUI/requirements.txt', 'torch\n');
+  const s = await setup.start();
+  assert.equal(s.phase, 'failed');
+  assert.match(s.error, /did not start. Press Try again to repair it/);
+  assert.equal((await setup.start({ download: true })).phase, 'ready');
+});
+
+test('a folder with somebody\'s own files is moved aside, never deleted, and its models stay in use', only, async (t) => {
+  const p = await localParts(t);
+  p.put('ComfyUI/notes.txt', 'precious');
+  p.put('ComfyUI/models/checkpoints/realvisxl_v4.safetensors', tinyModel(500)); // 6.5 GB in real life
+  assert.equal((await p.make().start({ download: true })).phase, 'ready');
+  const old = fs.readdirSync(p.home).find((f) => f.startsWith('ComfyUI-old-'));
+  assert.equal(fs.readFileSync(path.join(p.home, old, 'notes.txt'), 'utf8'), 'precious');
+  assert.ok(isCompleteModel(path.join(p.comfy, 'models/checkpoints/realvisxl_v4.safetensors')), 'models stay in use');
+});
+
+test('a full disk and a missing Ollama are explained in plain words', only, async (t) => {
+  const p = await localParts(t, { reader: false });
+  const s = await p.make({ freeBytes: async () => 2.5 * 1024 ** 3 }).start({ download: true });
+  assert.equal(s.phase, 'failed');
+  if (!/Ollama/.test(s.error)) assert.match(s.error, /free space/); // this computer has an Ollama of its own
+  assert.ok(p.states.every((x) => !/ENOENT|undefined|\[object/.test(`${x.error} ${x.message}`)));
+  assert.ok(!fs.existsSync(p.model));
+});
+
+test('an error page is never kept as a model', only, async (t) => {
+  const p = await localParts(t);
+  p.web.files['/model'] = Buffer.from('<html>please log in</html>');
+  const s = await p.make().start({ download: true });
+  assert.equal(s.phase, 'failed');
+  assert.match(s.error, /drawing model could not be downloaded/);
+  assert.deepEqual(fs.readdirSync(path.dirname(p.model)), []);
+});
+
+test('downloads end with an error instead of hanging', only, async (t) => {
+  const p = await localParts(t);
+  const { default: http } = await import('node:http');
+  const silent = http.createServer((q, r) => { r.writeHead(200, { 'content-length': 100 }); r.write('abc'); }).listen(0, '127.0.0.1');
+  await new Promise((r) => silent.once('listening', r));
+  t.after(() => { silent.close(); silent.closeAllConnections(); });
+  await assert.rejects(streamDownload(`http://127.0.0.1:${silent.address().port}/`, path.join(p.home, 'x'), undefined, { stallMs: 200 }));
+  assert.ok(!p.has('x'));
+});
+
+test('a model file is complete only if its size fits its header', async (t) => {
+  const file = path.join(fs.mkdtempSync('/tmp/imagginary-model-'), 'm.safetensors');
+  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  const good = tinyModel(1000);
+  for (const [bytes, complete] of [[good, true], [good.subarray(0, 900), false], [Buffer.from('<html>'), false], [Buffer.from('<!DOCTYPE html><html></html>'), false], [Buffer.alloc(0), false]]) {
+    fs.writeFileSync(file, bytes);
+    assert.equal(isCompleteModel(file), complete);
+  }
+});
+
+// ── What the user reads ──────────────────────────────────────────────────────
+
+const up = { ollama: 'connected', comfyui: 'connected' }, down = { ollama: 'disconnected', comfyui: 'disconnected' };
+const phase = (p, more = {}) => ({ phase: p, step: 1, message: '', percent: null, error: null, download: false, ...more });
+
+test('drawing counts as ready only when all three parts are there', () => {
+  assert.ok(localDrawing(phase('ready'), up, false, false).ready);
+  assert.ok(localDrawing(phase('off'), up, false, false).ready, 'started by hand');
+  for (const [services, missing] of [[down, null], [{ ...up, ollama: 'disconnected' }, false], [up, true], [up, null]]) {
+    assert.ok(!localDrawing(phase('working', { download: true }), services, missing, false).ready);
+  }
+});
+
+test('every state is explained in plain words, with the button that helps', () => {
+  const download = phase('working', { download: true });
+  const free = localDrawing(download, down, null, false), pro = localDrawing(download, down, null, true);
+  assert.match(free.text, /You can already write, import and arrange/);
+  assert.match(pro.text, /drawn in the cloud/);
+  assert.ok(free.busy && free.canStop && !free.action);
+  assert.ok(!localDrawing(phase('working'), down, null, false).canStop, 'nothing is downloaded, so there is nothing to stop');
+  assert.equal(localDrawing(phase('needed'), down, null, false).action, 'Set up');
+  assert.match(localDrawing(phase('needed'), down, null, true).text, /You do not need it/);
+  const failed = localDrawing(phase('failed', { error: 'The disk is full.' }), down, null, false);
+  assert.deepEqual([failed.text, failed.action], ['The disk is full.', 'Try again']);
+  assert.equal(localDrawing(phase('ready'), down, null, false).action, 'Start again');
+  assert.equal(localDrawing(phase('off'), up, true, false).action, 'Set up');
+  for (const p of ['working', 'needed', 'failed', 'ready']) {
+    const d = localDrawing(phase(p), down, null, false);
+    assert.doesNotMatch(`${d.title} ${d.text}`, /Ollama|ComfyUI|undefined|null/);
+  }
+});

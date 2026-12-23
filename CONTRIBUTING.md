@@ -123,7 +123,7 @@ src/                    React components and TypeScript source
 public/
   electron.mjs                  Main process
   preload.js                    Renderer bridge
-  loading.html                  Splash screen
+  localSetup.mjs                Gets and starts what drawing on this computer needs
 build/
   icon.png                      App icon source
 resources/

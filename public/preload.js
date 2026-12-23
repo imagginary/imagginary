@@ -65,17 +65,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAppDataPath: () => ipcRenderer.invoke('get-app-data-path'),
   openFolder: (folderPath) => ipcRenderer.invoke('open-folder', folderPath),
 
-  // Phase 14 — Bundled Engine
-  // Returns { autoStartAttempted, ollama, comfyui, modelPresent }
-  getServiceLaunchStatus: () => ipcRenderer.invoke('get-service-launch-status'),
-  // Trigger model download; listen for 'download-model-progress' events for progress
-  downloadModels: () => ipcRenderer.invoke('download-models'),
-  // Subscribe to model download progress events
-  onDownloadModelProgress: (cb) => {
-    const handler = (_event, data) => cb(data);
-    ipcRenderer.on('download-model-progress', handler);
-    // Return a cleanup function
-    return () => ipcRenderer.removeListener('download-model-progress', handler);
+  // Drawing on this computer: set up in the background
+  getLocalSetup: () => ipcRenderer.invoke('get-local-setup'),
+  startLocalSetup: () => ipcRenderer.invoke('start-local-setup'),
+  stopLocalSetup: () => ipcRenderer.invoke('stop-local-setup'),
+  onLocalSetup: (cb) => {
+    const handler = (_event, state) => cb(state);
+    ipcRenderer.on('local-setup', handler);
+    return () => ipcRenderer.removeListener('local-setup', handler);
   },
   // Pro model (RealVisXL V4.0) download
   downloadProModel: () => ipcRenderer.invoke('download-pro-model'),

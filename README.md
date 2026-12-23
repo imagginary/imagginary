@@ -67,7 +67,8 @@ For drawing on your own machine (Pro and Studio need none of this):
 - Mac with Apple Silicon
 - macOS 13 or later
 - 16GB RAM minimum, 32GB recommended
-- 10GB free disk space (for models)
+- 10GB free disk space
+- Python 3 ([python.org](https://www.python.org/downloads/)), on Mac and Linux
 
 ### Install
 
@@ -75,19 +76,20 @@ For drawing on your own machine (Pro and Studio need none of this):
 2. Drag Imagginary to your Applications folder
 3. Open Imagginary
 
-On first launch, Imagginary automatically:
-- Starts Ollama (bundled)
-- Finds or installs ComfyUI
-- Downloads DreamShaper 8 (~2GB, one time only)
-- Pulls the qwen2.5 language model
+The app opens at once. With a Pro or Studio key you can draw right away, and nothing else is downloaded.
 
-This takes 5-10 minutes on first launch. After that, the app opens in seconds.
+Without a key, Imagginary sets up drawing on your own computer in the background. A bar above the shot field shows how far it is. It downloads about 6GB, only once:
+- a small language model that reads your shots (qwen2.5, about 2GB). It runs in Ollama, which is part of the app on Mac and Windows. On Linux, install [Ollama](https://ollama.com) first.
+- ComfyUI, which draws, if you do not have it yet (about 1.5GB with everything it needs)
+- the drawing model DreamShaper 8 (about 2GB)
+
+How long that takes depends on your connection. Meanwhile you can write, import and arrange your shots. You can stop it and go on later, also in Settings, and it continues where it stopped.
 
 ### Your first panel
 
-1. Complete the welcome flow (project type and first shot description)
-2. Hit Generate
-3. Your first storyboard panel appears in under 60 seconds
+1. Say what you are making and describe your first shot
+2. Press Generate. If the setup is still running, your shot is saved and you can draw it when the bar is gone
+3. In the cloud a panel takes a few seconds, on your own computer usually about a minute
 
 ---
 

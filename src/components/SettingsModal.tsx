@@ -2,6 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { X, Lock, CheckCircle, ExternalLink, ChevronDown, ChevronRight } from 'lucide-react';
 import { settingsService } from '../services/SettingsService';
 import { comfyUIService } from '../services/ComfyUIService';
+import type { LocalDrawing } from '../services/localDrawing';
+import type { LocalSetupState } from '../types/electron';
+import LocalSetupBar from './LocalSetupBar';
 import { AppSettings } from '../types';
 import CreditUsageBar from './CreditUsageBar';
 import { VOICE_CLONING } from '../../supabase/functions/_shared/pricing';
@@ -9,6 +12,8 @@ import { VOICE_CLONING } from '../../supabase/functions/_shared/pricing';
 interface Props {
   isPro: boolean;
   isStudio?: boolean;
+  drawing: LocalDrawing;
+  setup: LocalSetupState;
   onClose: () => void;
 }
 
@@ -92,7 +97,7 @@ function KeyInput({
   );
 }
 
-export default function SettingsModal({ isPro, isStudio = false, onClose }: Props) {
+export default function SettingsModal({ isPro, isStudio = false, drawing, setup, onClose }: Props) {
   const settings = settingsService.get();
   const [availableCheckpoints, setAvailableCheckpoints] = useState<string[]>([]);
   const [activeCheckpoint, setActiveCheckpoint] = useState(settings.activeCheckpoint ?? '');
@@ -118,7 +123,7 @@ export default function SettingsModal({ isPro, isStudio = false, onClose }: Prop
   const [veoSaved, setVeoSaved] = useState(false);
   useEffect(() => {
     comfyUIService.getAvailableCheckpoints().then(setAvailableCheckpoints).catch(() => {});
-  }, []);
+  }, [drawing.ready]);
 
   function handleCheckpointSave() {
     settingsService.save({ activeCheckpoint: activeCheckpoint.trim() });
@@ -201,7 +206,7 @@ export default function SettingsModal({ isPro, isStudio = false, onClose }: Prop
                     {dreamshaperInstalled ? (
                       <p className="text-[11px] text-emerald-400">✓ Already installed</p>
                     ) : (
-                      <p className="text-[11px] text-gray-500">Not installed — use the setup banner to download.</p>
+                      <p className="text-[11px] text-gray-500">Not installed. It comes with the setup for drawing on this computer.</p>
                     )}
                   </div>
 
@@ -313,9 +318,7 @@ export default function SettingsModal({ isPro, isStudio = false, onClose }: Prop
                 </button>
               </>
             ) : (
-              <p className="text-[11px] text-gray-500">
-                ComfyUI not connected — start ComfyUI to manage models.
-              </p>
+              !drawing.ready && <LocalSetupBar drawing={drawing} setup={setup} />
             )}
           </div>
 

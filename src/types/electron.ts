@@ -36,6 +36,19 @@ export interface MotionComicPanel extends AnimaticPanel {
 /** Must match GenerationStatus on the server, except 'reserved', which is never sent. */
 type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled';
 
+/** Where the setup for drawing on this computer stands. Made by public/localSetup.mjs. */
+export interface LocalSetupState {
+  /** `off`: the app does not manage it. `needed`: parts are missing and nobody asked for them yet. */
+  phase: 'off' | 'working' | 'ready' | 'needed' | 'failed';
+  /** 1 to 3 while working, otherwise 0. */
+  step: number;
+  message: string;
+  percent: number | null;
+  error: string | null;
+  /** Missing parts are being downloaded, or were when it failed. */
+  download: boolean;
+}
+
 export interface ElectronAPI {
   // Projects
   saveProject: (data: Project, filePath: string) => Result;
@@ -68,7 +81,10 @@ export interface ElectronAPI {
   exportPanelWithVoice: (params: { imagePath: string; voicePath: string; outputPath: string }) => Result;
 
   // Local engines
-  getServiceLaunchStatus: () => Promise<{ autoStartAttempted: boolean; ollama: string; comfyui: string; modelPresent?: boolean }>;
+  getLocalSetup: () => Promise<LocalSetupState>;
+  startLocalSetup: () => Result;
+  stopLocalSetup: () => Result;
+  onLocalSetup: (cb: (state: LocalSetupState) => void) => Unsubscribe;
   checkOllama: () => Promise<{ connected: boolean }>;
   ollamaListModels: () => Promise<{ models: string[] }>;
   checkComfyUI: () => Promise<{ connected: boolean }>;
@@ -76,8 +92,6 @@ export interface ElectronAPI {
   interruptComfyUI: () => Result;
   deleteComfyInputFile: (filename: string) => Result;
   getSystemMemory: () => Promise<{ totalMem: number; freeMem: number; totalGB: number; isAppleSilicon: boolean; speedCategory: 'slow' | 'medium' | 'fast' }>;
-  downloadModels: () => Result<{ cached: boolean }>;
-  onDownloadModelProgress: (cb: (data: DownloadProgress) => void) => Unsubscribe;
   downloadProModel: () => Result<{ cached: boolean }>;
   onProModelProgress: (cb: (data: DownloadProgress) => void) => Unsubscribe;
   downloadAbsoluteReality: () => Result<{ cached: boolean }>;

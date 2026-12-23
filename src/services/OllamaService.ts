@@ -122,6 +122,7 @@ export class OllamaService {
     return settingsService.getKey('ollamaModel') || this.availableModel || 'qwen2.5:3b';
   }
 
+  /** True if it can read: it runs and has a model. */
   async checkConnection(): Promise<boolean> {
     // In packaged Electron, renderer fetch() is blocked by CSP from file:// origin.
     // Delegate to the main process IPC handler which has no such restriction.
@@ -134,8 +135,8 @@ export class OllamaService {
         }
         // Confirmed connected — discover which model is actually installed
         await this.discoverAvailableModel();
-        this.isConnected = true;
-        return true;
+        this.isConnected = this.availableModel !== null;
+        return this.isConnected;
       } catch {
         this.isConnected = false;
         return false;
@@ -152,8 +153,8 @@ export class OllamaService {
         return false;
       }
       await this.discoverAvailableModel();
-      this.isConnected = true;
-      return true;
+      this.isConnected = this.availableModel !== null;
+      return this.isConnected;
     } catch {
       this.isConnected = false;
       return false;

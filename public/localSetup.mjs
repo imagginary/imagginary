@@ -1,0 +1,549 @@
+/**
+ * Drawing and reading on the user's own computer, for free. Three parts are needed:
+ *
+ *   reader  Ollama with a small language model, turns a shot or a script into settings
+ *   engine  ComfyUI, draws
+ *   model   DreamShaper 8, the drawing model
+ *
+ * This finds, installs and starts them in the background while the window is open.
+ * Missing parts are only downloaded with `download: true`; `fetchMissing` says for whom.
+ * No Electron in here, so tests/setup.test.mjs can run all of it with stand-ins.
+ */
+import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile, spawn } from 'node:child_process';
+import { pipeline } from 'node:stream/promises';
+
+const GB = 1024 ** 3;
+const WIN = process.platform === 'win32';
+
+export const MODEL_FILENAME = 'dreamshaper_8.safetensors';
+const MODEL_URL = 'https://huggingface.co/Lykon/DreamShaper/resolve/main/DreamShaper_8_pruned.safetensors?download=true';
+/** Models the app knows how to draw with. */
+const KNOWN_MODELS = /dreamshaper|deliberate|realvis|absolutereality|v1-5|stable-diffusion|sd15|realism|artistic/i;
+
+/** Language models the app can read shots with. */
+const KNOWN_READERS = /^(qwen|llama|mistral|phi|gemma)/i;
+/** The second one is smaller, for when the first one cannot be downloaded. */
+const READER_MODELS = ['qwen2.5:3b', 'qwen2.5:1.5b'];
+
+// Pinned ComfyUI release — update this when testing against a newer version.
+// Using a tag prevents a master-HEAD breakage from silently affecting new installs.
+const ENGINE_VERSION = '0.3.12';
+/** Lies in the ComfyUI folder until everything in it is installed. */
+const UNFINISHED = '.imagginary-unfinished';
+
+// ── Helpers, also used by the main process ───────────────────────────────────
+
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) return reject(signal.reason);
+  const t = setTimeout(resolve, ms);
+  signal?.addEventListener('abort', () => { clearTimeout(t); reject(signal.reason); }, { once: true });
+});
+
+/** True if something answers HTTP requests there within three seconds. */
+export async function isPortOpen(port, urlPath = '/') {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}${urlPath}`, { signal: AbortSignal.timeout(3000) });
+    await r.body?.cancel();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The first ComfyUI folder found, or null. */
+export function findComfyUIPath(home = os.homedir()) {
+  const candidates = WIN
+    ? [path.join(home, 'ComfyUI'), path.join(home, 'comfyui'), 'C:\\ComfyUI']
+    : [path.join(home, 'ComfyUI'), path.join(home, 'comfyui'), path.join(home, 'Applications', 'ComfyUI'), '/opt/ComfyUI'];
+  return candidates.find((p) => fs.existsSync(path.join(p, 'main.py'))) ?? null;
+}
+
+/**
+ * Downloads a file. Follows redirects, continues where an earlier try stopped, and fails
+ * when nothing arrives for a while instead of waiting forever.
+ */
+export async function streamDownload(url, destPath, onProgress = () => {}, { signal, stallMs = 60_000 } = {}) {
+  const partial = `${destPath}.download`;
+  const have = fs.existsSync(partial) ? fs.statSync(partial).size : 0;
+
+  const get = (u, hops = 0) => new Promise((resolve, reject) => {
+    if (hops > 5) return reject(new Error('Too many redirects'));
+    const req = (u.startsWith('https') ? https : http).get(u, { signal, headers: have ? { Range: `bytes=${have}-` } : {} }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return resolve(get(new URL(res.headers.location, u).href, hops + 1));
+      }
+      resolve(res);
+    });
+    req.setTimeout(stallMs, () => req.destroy(new Error('The download stopped. Check your internet connection and try again.')));
+    req.on('error', reject);
+  });
+
+  const res = await get(url);
+  if (res.statusCode === 416 && have) { // the partial file does not fit any more: start again
+    res.resume();
+    fs.unlinkSync(partial);
+    return streamDownload(url, destPath, onProgress, { signal, stallMs });
+  }
+  if (res.statusCode !== 200 && res.statusCode !== 206) {
+    res.resume();
+    throw new Error(`Download failed (${res.statusCode}). Check your internet connection and try again.`);
+  }
+  const resumed = res.statusCode === 206;
+  const length = parseInt(res.headers['content-length'] || '0', 10);
+  const total = length ? length + (resumed ? have : 0) : 0;
+  let downloaded = resumed ? have : 0;
+  res.on('data', (chunk) => { downloaded += chunk.length; onProgress(downloaded, total); });
+  await pipeline(res, fs.createWriteStream(partial, { flags: resumed ? 'a' : 'w' }));
+  if (total && downloaded !== total) throw new Error('The download is incomplete. Please try again.');
+  fs.renameSync(partial, destPath);
+}
+
+/** Reads the header of a .safetensors file and compares the size it describes with the real one. */
+export function isCompleteModel(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const size = fs.fstatSync(fd).size;
+    const head = Buffer.alloc(8);
+    if (fs.readSync(fd, head, 0, 8, 0) !== 8) return false;
+    const length = Number(head.readBigUInt64LE());
+    if (length > 100e6 || 8 + length > size) return false; // an error page, or cut off
+    const json = Buffer.alloc(length);
+    fs.readSync(fd, json, 0, length, 8);
+    const ends = Object.values(JSON.parse(json.toString('utf8'))).map((t) => t.data_offsets?.[1] ?? 0);
+    return 8 + length + Math.max(0, ...ends) === size;
+  } catch {
+    return false;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Packaged macOS apps get a minimal PATH without Homebrew and user installs.
+const PATHS = WIN
+  ? process.env.PATH || ''
+  : ['/opt/homebrew/bin', '/usr/local/bin', '/opt/anaconda3/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin', process.env.PATH || ''].join(':');
+
+function pythonCandidates(home) {
+  return WIN
+    ? [
+        ...['311', '312', '310'].map((v) => path.join(home, 'AppData', 'Local', 'Programs', 'Python', `Python${v}`, 'python.exe')),
+        'C:\\Python311\\python.exe', 'C:\\Python312\\python.exe', 'python.exe', 'python3.exe',
+      ]
+    : [
+        '/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/opt/anaconda3/bin/python3',
+        ...['3.13', '3.12', '3.11', '3.10', '3.9'].map((v) => `/Library/Frameworks/Python.framework/Versions/${v}/bin/python3`),
+        '/usr/bin/python3',
+      ];
+}
+
+/** Moves the files of one folder into another, and leaves out those that are there already. */
+function moveFiles(from, to) {
+  for (const entry of fs.existsSync(from) ? fs.readdirSync(from, { withFileTypes: true }) : []) {
+    const [a, b] = [path.join(from, entry.name), path.join(to, entry.name)];
+    if (entry.isDirectory()) moveFiles(a, b);
+    else if (!fs.existsSync(b)) { fs.mkdirSync(to, { recursive: true }); fs.renameSync(a, b); }
+  }
+}
+
+/**
+ * Whether opening the app may download what is missing, several gigabytes. Pro and Studio draw in
+ * the cloud, so they only get it when they ask. `choice` is what the user pressed: true for
+ * "Set up", false for "Stop", undefined if neither.
+ */
+export function fetchMissing({ choice, licensed, done }) {
+  return !done && (choice ?? !licensed);
+}
+
+/** An error whose text is written for the user. Anything else is replaced by a general message. */
+class SetupError extends Error {}
+
+// ── The setup ────────────────────────────────────────────────────────────────
+
+/**
+ * @param onChange called with the state each time it changes:
+ *   phase    'off' (not used) | 'working' | 'ready' | 'needed' (parts missing, nothing asked) | 'failed'
+ *   part     the part it is busy with, 1 to 3 in `step`
+ *   message  what is happening, for the user
+ *   percent  of this part, or null when that is unknown
+ *   error    why it failed, for the user
+ *   download whether missing parts are being downloaded, or were when it failed
+ */
+export function createLocalSetup({
+  resourcesPath, onChange = () => {}, log = console.log,
+  home = os.homedir(), temp = os.tmpdir(),
+  ports = { reader: 11434, engine: 8188 },
+  modelUrl = MODEL_URL,
+  engineUrl = `https://github.com/comfyanonymous/ComfyUI/archive/refs/tags/v${ENGINE_VERSION}.${WIN ? 'zip' : 'tar.gz'}`,
+  pythons = pythonCandidates(home),
+  freeBytes = async () => { const s = await fs.promises.statfs(home); return s.bavail * s.bsize; },
+  times = {},
+}) {
+  const wait = { poll: 1000, readerStart: 30_000, engineStart: 300_000, stall: 60_000, retry: 3000, update: 250, ...times };
+  const env = { ...process.env, PATH: PATHS, HOME: home, PIP_DISABLE_PIP_VERSION_CHECK: '1' };
+  const reader = (p) => `http://127.0.0.1:${ports.reader}${p}`;
+
+  let state = { phase: 'off', part: null, step: 0, message: '', percent: null, error: null, download: false };
+  let current = null;          // { stopper, promise, download }
+  let brokenEngine = null;     // a ComfyUI folder that would not start: installed again on the next try
+  const services = { reader: null, engine: null };
+
+  const change = (patch) => { state = { ...state, ...patch }; onChange(state); };
+  let saidAt = 0;
+  const say = (message, percent = null) => {
+    const onlyNumbers = message.replace(/[\d,]+/g, '#') === state.message.replace(/[\d,]+/g, '#');
+    if (onlyNumbers && (message === state.message || Date.now() - saidAt < wait.update)) return; // the window needs no 50 updates a second
+    saidAt = Date.now();
+    change({ message, percent });
+  };
+  const megabytes = (n) => Math.round(n / 1024 / 1024).toLocaleString('en-US');
+
+  async function needSpace(gb) {
+    const free = await freeBytes().catch(() => Infinity);
+    if (free < gb * GB) {
+      throw new SetupError(`The next part needs about ${gb} GB of free space, and this computer has ${(free / GB).toFixed(1)} GB left. Free up some space and try again.`);
+    }
+  }
+
+  /** Runs a program to its end. Its output goes to the log. */
+  function run(command, args, { cwd, signal, onLine = () => {} } = {}) {
+    return new Promise((resolve, reject) => {
+      const p = spawn(command, args, { cwd, env, signal, stdio: ['ignore', 'pipe', 'pipe'] });
+      for (const s of [p.stdout, p.stderr]) {
+        s.on('data', (d) => { for (const line of d.toString().split('\n')) if (line.trim()) { log(`[setup] ${line.trimEnd()}`); onLine(line.trim()); } });
+      }
+      p.on('error', reject);
+      p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`${path.basename(command)} ended with ${code}`))));
+    });
+  }
+
+  const works = (command) => new Promise((resolve) => execFile(command, ['--version'], { timeout: 8000, env }, (err) => resolve(!err)));
+  async function firstWorking(commands) {
+    for (const c of commands) if (await works(c)) return c;
+    return null;
+  }
+
+  /** Starts a program that keeps running, and waits until it answers. Fails at once if it ends. */
+  async function startService(name, command, args, options, urlPath, ms, signal) {
+    let ended = null;
+    const p = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], ...options });
+    services[name] = p;
+    for (const s of [p.stdout, p.stderr]) s.on('data', (d) => log(`[${name}] ${d.toString().trim()}`));
+    p.on('error', (e) => { ended = e; });
+    p.on('exit', (code) => { ended ??= new Error(`ended with ${code}`); if (services[name] === p) services[name] = null; });
+    for (const end = Date.now() + ms; Date.now() < end;) {
+      if (await isPortOpen(ports[name], urlPath)) return;
+      if (ended) throw ended;
+      await sleep(wait.poll, signal);
+    }
+    p.kill();
+    throw new Error('did not answer in time');
+  }
+
+  // ── 1. The reader ──────────────────────────────────────────────────────────
+
+  async function readerModels() {
+    try {
+      const r = await fetch(reader('/api/tags'), { signal: AbortSignal.timeout(5000) });
+      return ((await r.json()).models ?? []).map((m) => m.name);
+    } catch { return []; }
+  }
+
+  async function pullReader(model, signal) {
+    const stalled = new AbortController();
+    let timer;
+    const alive = () => { clearTimeout(timer); timer = setTimeout(() => stalled.abort(new Error('nothing arrives any more')), wait.stall); };
+    alive();
+    try {
+      const r = await fetch(reader('/api/pull'), { method: 'POST', body: JSON.stringify({ model, stream: true }), signal: AbortSignal.any([signal, stalled.signal]) });
+      if (!r.ok) throw new Error(`answered ${r.status}`);
+      let rest = '';
+      const decoder = new TextDecoder();
+      for await (const chunk of r.body) {
+        alive();
+        const lines = (rest + decoder.decode(chunk, { stream: true })).split('\n');
+        rest = lines.pop();
+        for (const line of lines.filter((l) => l.trim())) {
+          const o = JSON.parse(line);
+          if (o.error) throw new Error(o.error);
+          // The model comes in several files; only the big one is worth showing.
+          if (o.total > 50e6) say(`Downloading the script reader: ${megabytes(o.completed ?? 0)} of ${megabytes(o.total)} MB`, Math.round(((o.completed ?? 0) / o.total) * 100));
+        }
+      }
+    } finally { clearTimeout(timer); }
+  }
+
+  async function setUpReader({ download, signal }) {
+    if (!await isPortOpen(ports.reader, '/api/tags')) {
+      // Without models here it has nothing to do yet.
+      if (!download && !fs.existsSync(path.join(home, '.ollama', 'models'))) return false;
+      const bundled = path.join(resourcesPath, 'bin', WIN ? 'ollama.exe' : 'ollama');
+      const program = fs.existsSync(bundled) ? bundled : 'ollama'; // the Linux app comes without it
+      const more = WIN ? { OLLAMA_RUNNERS_DIR: path.join(resourcesPath, 'bin', 'lib', 'ollama') } : {};
+      try {
+        await startService('reader', program, ['serve'], { env: { ...env, ...more, OLLAMA_HOST: `127.0.0.1:${ports.reader}` } }, '/api/tags', wait.readerStart, signal);
+      } catch (e) {
+        if (signal.aborted) throw e;
+        if (e.code === 'ENOENT') {
+          if (!download) return false;
+          throw new SetupError('Reading shots on this computer needs Ollama. Install it from ollama.com, then press Try again.');
+        }
+        log(`[setup] the reader did not start: ${e.message}`);
+        throw new SetupError('The script reader did not start. Press Try again, or restart Imagginary.');
+      }
+    }
+    if ((await readerModels()).some((m) => KNOWN_READERS.test(m))) return true;
+    if (!download) return false;
+
+    await needSpace(3);
+    for (const model of READER_MODELS) {
+      for (let i = 0; i < 3; i++) {
+        say('Downloading the script reader');
+        try {
+          await pullReader(model, signal);
+          if ((await readerModels()).includes(model)) return true;
+        } catch (e) {
+          if (signal.aborted) throw e;
+          log(`[setup] ${model}, try ${i + 1}: ${e.message}`);
+        }
+        await sleep(wait.retry, signal);
+      }
+    }
+    throw new SetupError('The script reader could not be downloaded. Check your internet connection and try again.');
+  }
+
+  // ── 2. The engine ──────────────────────────────────────────────────────────
+
+  /** Windows has no Python of its own: this gets the small official one, with pip and virtualenv. */
+  async function windowsPython(signal) {
+    const dir = path.join(home, 'AppData', 'Roaming', 'Imagginary', 'python');
+    const exe = path.join(dir, 'python.exe');
+    const done = path.join(dir, 'ready');
+    // Older versions of the app left no mark; what they installed is recognised by its virtualenv.
+    if (fs.existsSync(exe) && (fs.existsSync(done) || fs.existsSync(path.join(dir, 'Lib', 'site-packages', 'virtualenv')))) return exe;
+
+    say('Setting up Python');
+    const zip = path.join(temp, 'python-embed.zip');
+    await streamDownload('https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip', zip, undefined, { signal, stallMs: wait.stall });
+    fs.mkdirSync(dir, { recursive: true });
+    await run('tar', ['-xf', zip, '-C', dir], { signal });
+    fs.rmSync(zip, { force: true });
+    // The embeddable package cannot import installed packages until this line is switched on.
+    for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('._pth'))) {
+      const p = path.join(dir, f);
+      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('#import site', 'import site'));
+    }
+    fs.mkdirSync(path.join(dir, 'Lib', 'site-packages'), { recursive: true });
+    const pip = path.join(temp, 'get-pip.py');
+    await streamDownload('https://bootstrap.pypa.io/get-pip.py', pip, undefined, { signal, stallMs: wait.stall });
+    await run(exe, [pip], { signal });
+    fs.rmSync(pip, { force: true });
+    await run(exe, ['-m', 'pip', 'install', 'virtualenv'], { signal }); // it lacks what `venv` needs
+    fs.writeFileSync(done, '');
+    return exe;
+  }
+
+  /** Unpacks ComfyUI next to its place first, so a broken download never looks like an installation. */
+  async function unpackEngine(dir, signal) {
+    const archive = path.join(temp, `comfyui-${ENGINE_VERSION}.${WIN ? 'zip' : 'tar.gz'}`);
+    const unpacked = path.join(home, `ComfyUI-${ENGINE_VERSION}`);
+    await streamDownload(engineUrl, archive, (n) => say(`Downloading the drawing engine: ${megabytes(n)} MB`), { signal, stallMs: wait.stall });
+    fs.rmSync(unpacked, { recursive: true, force: true });
+    // PowerShell on Windows: zip support in its tar is unreliable across versions.
+    if (WIN) await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${archive}' -DestinationPath '${home}' -Force`], { signal });
+    else await run('tar', ['-xzf', archive, '-C', home], { signal });
+    fs.rmSync(archive, { force: true });
+    fs.writeFileSync(path.join(unpacked, UNFINISHED), 'Imagginary is still installing this folder.\n');
+    // A folder without ComfyUI in it may still hold models or somebody's own files: the models
+    // move along, the rest stays next to it. Nothing is deleted.
+    const old = `${dir}-old-${Date.now()}`;
+    if (fs.existsSync(dir)) fs.renameSync(dir, old);
+    fs.renameSync(unpacked, dir);
+    moveFiles(path.join(old, 'models'), path.join(dir, 'models'));
+  }
+
+  async function installEngine(dir, signal) {
+    say('Installing the drawing engine');
+    await needSpace(4);
+    const python = await firstWorking(pythons) ?? (WIN ? await windowsPython(signal) : null);
+    if (!python) {
+      throw new SetupError(process.platform === 'darwin'
+        ? 'The drawing engine needs Python. Install it from python.org, then press Try again.'
+        : 'The drawing engine needs Python 3 with the venv package. Install both, then press Try again.');
+    }
+    if (!fs.existsSync(path.join(dir, 'main.py'))) await unpackEngine(dir, signal);
+    else fs.writeFileSync(path.join(dir, UNFINISHED), 'Imagginary is still installing this folder.\n');
+
+    // Its own Python environment, so nothing else on this computer changes.
+    const venv = path.join(dir, 'venv');
+    const inVenv = path.join(venv, WIN ? 'Scripts' : 'bin', WIN ? 'python.exe' : 'python3');
+    if (!await works(inVenv)) await run(python, ['-m', WIN && python.includes('Imagginary') ? 'virtualenv' : 'venv', venv], { signal });
+    await run(inVenv, ['-m', 'pip', 'install', '-r', 'requirements.txt'], {
+      cwd: dir, signal,
+      onLine: (line) => {
+        const name = line.match(/^(?:Collecting|Downloading) ([A-Za-z0-9_.]+?)(?:[-=<>! ]|$)/)?.[1];
+        if (name) say(`Installing the drawing engine: ${name}`);
+        else if (/^Installing collected/.test(line)) say('Installing the drawing engine: almost done');
+      },
+    });
+    fs.rmSync(path.join(dir, UNFINISHED), { force: true });
+  }
+
+  async function setUpEngine({ download, signal }) {
+    if (await isPortOpen(ports.engine, '/system_stats')) return true;
+
+    let dir = findComfyUIPath(home);
+    const own = path.join(home, 'ComfyUI');
+    const unfinished = dir && fs.existsSync(path.join(dir, UNFINISHED));
+    if (!dir || unfinished || (download && brokenEngine === own && dir === own)) {
+      if (!download) return false;
+      dir ??= own;
+      try { await installEngine(dir, signal); } catch (e) {
+        if (signal.aborted || e instanceof SetupError) throw e;
+        log(`[setup] the engine was not installed: ${e.message}`);
+        throw new SetupError('The drawing engine could not be installed. Check your internet connection and try again.');
+      }
+      brokenEngine = null;
+    }
+
+    say('Starting the drawing engine');
+    const python = await firstWorking([path.join(dir, 'venv', WIN ? 'Scripts' : 'bin', WIN ? 'python.exe' : 'python3'), path.join(dir, 'venv', 'bin', 'python'), ...pythons]);
+    if (!python) throw new SetupError('The drawing engine needs Python, and it was not found. Press Try again to install it anew.');
+    // Without an NVIDIA card ComfyUI has to be told to use the processor. macOS and Linux find out themselves.
+    const cpu = WIN && !await new Promise((resolve) => {
+      execFile(python, ['-c', 'import torch; print(torch.cuda.is_available())'], { timeout: 60_000, env }, (err, out) => resolve(!err && out.trim() === 'True'));
+    });
+    try {
+      await startService('engine', python, ['main.py', '--port', String(ports.engine), '--preview-method', 'none', '--listen', '127.0.0.1', ...(cpu ? ['--cpu'] : [])],
+        { cwd: dir, env }, '/system_stats', wait.engineStart, signal);
+    } catch (e) {
+      if (signal.aborted) throw e;
+      brokenEngine = dir;
+      log(`[setup] the engine did not start: ${e.message}`);
+      throw new SetupError(dir === own
+        ? 'The drawing engine did not start. Press Try again to repair it.'
+        : `ComfyUI in ${dir} did not start. Start it yourself to see why, then press Try again.`);
+    }
+    return true;
+  }
+
+  // ── 3. The drawing model ───────────────────────────────────────────────────
+
+  /** What the running engine offers. */
+  async function engineModels() {
+    try {
+      const r = await fetch(`http://127.0.0.1:${ports.engine}/object_info/CheckpointLoaderSimple`, { signal: AbortSignal.timeout(10_000) });
+      return (await r.json()).CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0] ?? [];
+    } catch { return []; }
+  }
+
+  /** Error pages that an older version saved under the name of a model. */
+  function removeErrorPages(folder) {
+    for (const f of fs.existsSync(folder) ? fs.readdirSync(folder).filter((n) => n.endsWith('.safetensors')) : []) {
+      try {
+        const fd = fs.openSync(path.join(folder, f), 'r');
+        const first = Buffer.alloc(1);
+        try { fs.readSync(fd, first, 0, 1, 0); } finally { fs.closeSync(fd); }
+        if (first[0] === 0x3c) { fs.unlinkSync(path.join(folder, f)); log(`[setup] removed ${f}: it is an error page, not a model`); }
+      } catch (e) { log(`[setup] could not look at ${f}: ${e.message}`); }
+    }
+  }
+
+  async function setUpModel({ download, signal }) {
+    const dir = findComfyUIPath(home);
+    const folder = dir && path.join(dir, 'models', 'checkpoints');
+    if (folder) removeErrorPages(folder);
+    const found = [...await engineModels(), ...(folder && fs.existsSync(folder) ? fs.readdirSync(folder).filter((f) => /\.(safetensors|ckpt)$/.test(f)) : [])];
+    // Somebody's own model is used as it is. A new user also gets the one the app is made for.
+    if (found.some((f) => KNOWN_MODELS.test(f)) || (found.length && !download)) return true;
+    if (!download) return false;
+    if (!dir) {
+      if (await isPortOpen(ports.engine, '/system_stats')) throw new SetupError('ComfyUI is running but has no drawing model. Put one into its folder models/checkpoints, then press Try again.');
+      return false; // the engine is missing, which is reported already
+    }
+
+    await needSpace(3);
+    fs.mkdirSync(folder, { recursive: true });
+    const file = path.join(folder, MODEL_FILENAME);
+    const checking = `${file}.checking`; // the engine must not see it before it is complete
+    // Continue what an older version of the app began.
+    if (fs.existsSync(`${file}.download`) && !fs.existsSync(`${checking}.download`)) fs.renameSync(`${file}.download`, `${checking}.download`);
+    for (let i = 0; i < 3; i++) {
+      say('Downloading the drawing model');
+      try {
+        await streamDownload(modelUrl, checking, (n, total) => say(
+          `Downloading the drawing model: ${megabytes(n)}${total ? ` of ${megabytes(total)}` : ''} MB`, total ? Math.round((n / total) * 100) : null), { signal, stallMs: wait.stall });
+        if (isCompleteModel(checking)) { fs.renameSync(checking, file); return true; }
+        fs.rmSync(checking, { force: true });
+        throw new Error('the file is not a complete model');
+      } catch (e) {
+        if (signal.aborted) throw e;
+        log(`[setup] drawing model, try ${i + 1}: ${e.message}`);
+      }
+      await sleep(wait.retry, signal);
+    }
+    throw new SetupError('The drawing model could not be downloaded. Check your internet connection and try again. It continues where it stopped.');
+  }
+
+  // ── All three ──────────────────────────────────────────────────────────────
+
+  async function work(download, signal) {
+    const ready = [];
+    let error = null;
+    change({ phase: 'working', error: null, download });
+    const parts = [
+      ['reader', setUpReader, 'Starting the script reader'],
+      ['engine', setUpEngine, 'Starting the drawing engine'],
+      ['model', setUpModel, 'Looking for the drawing model'],
+    ];
+    for (const [i, [part, setUp, message]] of parts.entries()) {
+      change({ part, step: i + 1, message, percent: null });
+      try {
+        if (await setUp({ download, signal })) ready.push(part);
+      } catch (e) {
+        if (signal.aborted) break;
+        if (!(e instanceof SetupError)) log(`[setup] ${part}: ${e.stack}`);
+        // One part in trouble does not hold up the others: less is left to do at the next try.
+        error ??= e instanceof SetupError ? e.message : 'Something went wrong while setting this up. Please try again.';
+      }
+    }
+    const phase = signal.aborted ? 'needed' : ready.length === 3 ? 'ready' : error ? 'failed' : 'needed';
+    change({ phase, part: null, step: 0, message: '', percent: null, error: phase === 'failed' ? error : null, download: phase === 'failed' && download });
+    return state;
+  }
+
+  const setup = {
+    state: () => state,
+
+    /** Starts what is installed. With `download` it also gets what is missing. */
+    async start({ download = false } = {}) {
+      if (current && download && !current.download) await setup.stop();
+      if (!current) {
+        const stopper = new AbortController();
+        const mine = { stopper, download };
+        current = mine;
+        mine.promise = work(download, stopper.signal).finally(() => { if (current === mine) current = null; });
+      }
+      return current.promise;
+    },
+
+    /** Stops downloading and installing. Parts that run already keep running. */
+    async stop() {
+      const running = current;
+      running?.stopper.abort(new Error('stopped'));
+      await running?.promise;
+    },
+
+    /** For when the app closes. */
+    quit() {
+      current?.stopper.abort(new Error('the app closes'));
+      for (const p of Object.values(services)) p?.kill();
+    },
+  };
+  return setup;
+}

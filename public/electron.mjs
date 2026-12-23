@@ -5,15 +5,15 @@ const { autoUpdater } = updaterPkg;
 import path from 'node:path';
 import fs from 'node:fs';
 import http from 'node:http';
-import https from 'node:https';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { spawn, execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import net from 'node:net';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import ElectronStore from 'electron-store';
 import { createCloudClient } from './cloudClient.mjs';
 import { registerCloudHandlers } from './cloudHandlers.mjs';
+import { createLocalSetup, fetchMissing, findComfyUIPath, isPortOpen, streamDownload } from './localSetup.mjs';
 import { registerVoiceHandlers } from './voice.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -53,1176 +53,41 @@ console.log   = (...a) => { _writeLine('',        a); _origLog(...a);   };
 console.warn  = (...a) => { _writeLine('[WARN] ', a); _origWarn(...a);  };
 console.error = (...a) => { _writeLine('[ERR]  ', a); _origError(...a); };
 
-// ── Service process handles (kept for graceful shutdown) ─────────────────────
-
-let ollamaProcess = null;
-let comfyuiProcess = null;
 let mainWindow = null;
 let pendingDeepLink = null;
 
-// Result reported to the renderer via get-service-launch-status IPC
-const serviceLaunchStatus = {
-  autoStartAttempted: false,
-  ollama: 'not-attempted',        // 'external' | 'started' | 'failed' | 'not-attempted'
-  comfyui: 'not-attempted',       // same
-  modelPresent: false,
-  comfyuiInstallMessage: '',      // live status shown in WelcomeFlow while ComfyUI sets up
-};
-
-// ── Utility helpers ──────────────────────────────────────────────────────────
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-/** Single HTTP GET — resolves on 2xx/3xx, rejects on error or 4xx/5xx. */
-function httpGet(url, timeoutMs = 3000) {
-  return new Promise((resolve, reject) => {
-    const mod = url.startsWith('https') ? https : http;
-    const req = mod.get(url, { timeout: timeoutMs }, (res) => {
-      res.resume();
-      resolve(res.statusCode);
-    });
-    req.on('error', reject);
-    req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
-  });
-}
-
-/** Returns true if the port is accepting HTTP requests within 3 seconds. */
-async function isPortOpen(port, urlPath = '/') {
-  try {
-    await httpGet(`http://localhost:${port}${urlPath}`, 3000);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Polls until the port responds or timeoutMs elapses.
- * Returns true if the service came up in time.
- */
-async function waitForPort(port, urlPath, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await isPortOpen(port, urlPath)) return true;
-    await sleep(1500);
-  }
-  return false;
-}
-
-/** Send a status/progress update to the loading window (no-op if it's closed). */
-function sendLoadingUpdate(win, status, progress) {
-  try {
-    if (win && !win.isDestroyed()) {
-      win.webContents.send('loading-update', { status, progress });
-    }
-  } catch { /* window may have been closed */ }
-}
-
-// ── Ollama auto-start ────────────────────────────────────────────────────────
-
-function getOllamaBinary() {
-  if (!app.isPackaged) return 'ollama'; // dev: use system ollama from PATH
-  const ext = process.platform === 'win32' ? '.exe' : '';
-  const bundled = path.join(process.resourcesPath, 'bin', `ollama${ext}`);
-  if (fs.existsSync(bundled)) return bundled;
-  // Fallback: system ollama in PATH (handles corrupt/missing bundled binary gracefully)
-  console.warn('[Ollama] Bundled binary not found at', bundled, '— falling back to system ollama');
-  return `ollama${ext}`;
-}
-
-async function startOllama(loadingWin) {
-  sendLoadingUpdate(loadingWin, 'Checking Ollama…', 5);
-
-  // Already running externally — use it.
-  if (await isPortOpen(11434, '/api/tags')) {
-    console.log('[Ollama] Already running externally.');
-    serviceLaunchStatus.ollama = 'external';
-    return true;
-  }
-
-  sendLoadingUpdate(loadingWin, 'Starting Ollama…', 10);
-  console.log('[Ollama] Not running — attempting to start.');
-
-  const binary = getOllamaBinary();
-
-  // Verify binary exists (packaged) or trust PATH (dev)
-  if (app.isPackaged && !fs.existsSync(binary)) {
-    console.warn('[Ollama] Bundled binary not found at', binary);
-    serviceLaunchStatus.ollama = 'failed';
-    return false;
-  }
-
-  try {
-    const ollamaEnv = { ...process.env, HOME: os.homedir() };
-    if (process.platform === 'win32' && app.isPackaged) {
-      ollamaEnv.OLLAMA_RUNNERS_DIR = path.join(process.resourcesPath, 'bin', 'lib', 'ollama');
-    }
-    ollamaProcess = spawn(binary, ['serve'], {
-      stdio: 'pipe',
-      detached: false,
-      env: ollamaEnv,
-    });
-
-    ollamaProcess.stdout.on('data', (d) => console.log('[Ollama]', d.toString().trim()));
-    ollamaProcess.stderr.on('data', (d) => console.log('[Ollama]', d.toString().trim()));
-    ollamaProcess.on('error', (err) => console.error('[Ollama] spawn error:', err.message));
-
-    sendLoadingUpdate(loadingWin, 'Waiting for Ollama to start…', 15);
-    const ok = await waitForPort(11434, '/api/tags', 30_000);
-
-    if (ok) {
-      console.log('[Ollama] Started successfully.');
-      serviceLaunchStatus.ollama = 'started';
-      return true;
-    } else {
-      console.error('[Ollama] Timed out waiting for port 11434.');
-      serviceLaunchStatus.ollama = 'failed';
-      return false;
-    }
-  } catch (err) {
-    console.error('[Ollama] Failed to start:', err.message);
-    serviceLaunchStatus.ollama = 'failed';
-    return false;
-  }
-}
-
-// ── Ollama model ensure ──────────────────────────────────────────────────────
-
-/** Returns true if `model` is present in Ollama's local model list. */
-async function checkModelPresent(model) {
-  const modelBase = model.split(':')[0];
-  const tags = await new Promise((resolve) => {
-    http.get('http://localhost:11434/api/tags', { timeout: 5000 }, (res) => {
-      let data = '';
-      res.on('data', (d) => { data += d; });
-      res.on('end', () => { try { resolve(JSON.parse(data)); } catch { resolve(null); } });
-    }).on('error', () => resolve(null));
-  });
-  const models = tags?.models || [];
-  return models.some((m) => m.name === model || m.name.startsWith(modelBase + ':'));
-}
-
-/**
- * Run one `ollama pull` attempt.
- * Parses NDJSON progress lines and streams MB progress to the loading screen.
- * Returns true if the process exited 0, false otherwise.
- */
-const PULL_STALL_MS   = 45_000;   // kill if no bytes for 45 s
-const PULL_CEILING_MS = 20 * 60_000; // hard cap per attempt: 20 min
-
-function attemptPullOnce(loadingWin, model) {
-  return new Promise((resolve) => {
-    const binary = getOllamaBinary();
-    const pull = spawn(binary, ['pull', model], {
-      stdio: 'pipe',
-      env: { ...process.env, HOME: os.homedir(), PATH: ENRICHED_PATH, OLLAMA_HOST: '127.0.0.1:11434' },
-    });
-
-    let buf = '';
-    let done = false;
-
-    const finish = (result) => {
-      if (done) return;
-      done = true;
-      clearTimeout(stallTimer);
-      clearTimeout(ceilingTimer);
-      resolve(result);
-    };
-
-    // Stall detector — reset on every data event
-    let stallTimer = setTimeout(() => {
-      console.warn('[Ollama pull] Stalled — no data for 45 s. Killing process.');
-      pull.kill();
-      finish(false);
-    }, PULL_STALL_MS);
-
-    // Hard ceiling
-    const ceilingTimer = setTimeout(() => {
-      console.warn('[Ollama pull] Hard timeout (20 min). Killing process.');
-      pull.kill();
-      finish(false);
-    }, PULL_CEILING_MS);
-
-    const onData = (chunk) => {
-      // Reset stall timer on every received byte
-      clearTimeout(stallTimer);
-      stallTimer = setTimeout(() => {
-        console.warn('[Ollama pull] Stalled — no data for 45 s. Killing process.');
-        pull.kill();
-        finish(false);
-      }, PULL_STALL_MS);
-
-      buf += chunk.toString();
-      const lines = buf.split('\n');
-      buf = lines.pop(); // keep trailing incomplete line
-      for (const raw of lines) {
-        const line = raw.trim();
-        if (!line) continue;
-        console.log('[Ollama pull]', line);
-        try {
-          const obj = JSON.parse(line);
-          if (obj.total && obj.completed !== undefined) {
-            const pct     = Math.round((obj.completed / obj.total) * 100);
-            const mb      = Math.round(obj.completed / 1024 / 1024);
-            const totalMb = Math.round(obj.total / 1024 / 1024);
-            sendLoadingUpdate(
-              loadingWin,
-              `Downloading AI model: ${mb} MB of ${totalMb} MB`,
-              25 + Math.round(pct * 0.28)
-            );
-          } else if (obj.status && !obj.total) {
-            sendLoadingUpdate(loadingWin, `AI model: ${obj.status}`, 26);
-          }
-        } catch { /* plain-text line — already logged */ }
-      }
-    };
-
-    pull.stdout.on('data', onData);
-    pull.stderr.on('data', onData);
-    pull.on('error', (err) => { console.error('[Ollama pull] spawn error:', err.message); finish(false); });
-    pull.on('close', (code) => { console.log('[Ollama pull] exit code:', code); finish(code === 0); });
-  });
-}
-
-/**
- * Ensure an Ollama model is present, pulling if necessary.
- * Tries PREFERRED_MODEL first, then silently falls back to FALLBACK_MODEL.
- * Only surfaces the Retry button after both have exhausted auto-retries.
- * Never returns until one model is confirmed present.
- */
-async function ensureOllamaModel(loadingWin, preferredModel = 'qwen2.5:3b') {
-  const FALLBACK_MODEL = 'qwen2.5:1.5b';
-  const MAX_AUTO = 3;
-
-  sendLoadingUpdate(loadingWin, 'Waiting for Ollama to initialise…', 21);
-
-  // Ensure ~/.ollama/id_ed25519 exists before attempting any pull.
-  // Only `ollama serve` generates this key — `ollama list` / `ollama pull` do not.
-  // When an external server is already on 11434 we spin up the bundled binary on
-  // a different port just long enough for it to write the key, then kill it.
-  const ollamaKeyPath = path.join(os.homedir(), '.ollama', 'id_ed25519');
-  if (app.isPackaged && !fs.existsSync(ollamaKeyPath)) {
-    const ollamaBin = path.join(process.resourcesPath, 'bin', 'ollama');
-    console.log('[Ollama] id_ed25519 missing — spawning temp serve on :11435 to init data dir…');
-    const tempServe = spawn(ollamaBin, ['serve'], {
-      env: { ...process.env, HOME: os.homedir(), OLLAMA_HOST: '127.0.0.1:11435' },
-      stdio: 'ignore',
-    });
-    // Wait up to 5 s for the key to appear, then kill regardless
-    const keyDeadlineInit = Date.now() + 5_000;
-    while (!fs.existsSync(ollamaKeyPath) && Date.now() < keyDeadlineInit) {
-      await sleep(200);
-    }
-    tempServe.kill();
-    console.log(
-      fs.existsSync(ollamaKeyPath)
-        ? '[Ollama] id_ed25519 created — temp serve killed.'
-        : '[Ollama] id_ed25519 still missing after 5 s — proceeding anyway.'
-    );
-  }
-
-  // Wait for ~/.ollama/id_ed25519 — port open ≠ data dir ready on first run
-  const keyDeadline = Date.now() + 15_000;
-  while (!fs.existsSync(ollamaKeyPath) && Date.now() < keyDeadline) {
-    await sleep(500);
-  }
-  console.log(
-    fs.existsSync(ollamaKeyPath)
-      ? '[Ollama] Data directory ready.'
-      : '[Ollama] Data directory not ready after 15s — proceeding anyway.'
-  );
-
-  sendLoadingUpdate(loadingWin, 'Checking AI model…', 22);
-
-  // Check if either model is already present — skip pull entirely
-  if (await checkModelPresent(preferredModel)) {
-    console.log(`[Ollama] Model ${preferredModel} already present.`);
-    return true;
-  }
-  if (await checkModelPresent(FALLBACK_MODEL)) {
-    console.log(`[Ollama] Fallback model ${FALLBACK_MODEL} already present.`);
-    return true;
-  }
-
-  // tryPullModel — attempt MAX_AUTO pulls of a single model, return true on success
-  async function tryPullModel(model, sizeHint) {
-    let autoRetries = 0;
-    while (autoRetries < MAX_AUTO) {
-      console.log(`[Ollama] Pulling ${model} (attempt ${autoRetries + 1}/${MAX_AUTO})…`);
-      sendLoadingUpdate(loadingWin, `Downloading AI model${sizeHint ? ' ' + sizeHint : ''}…`, 25);
-      const pullOk = await attemptPullOnce(loadingWin, model);
-      if (pullOk) {
-        sendLoadingUpdate(loadingWin, 'Verifying AI model…', 53);
-        if (await checkModelPresent(model)) {
-          console.log(`[Ollama] Model ${model} verified in /api/tags.`);
-          return true;
-        }
-        console.warn('[Ollama] Pull reported success but model absent from /api/tags.');
-      }
-      autoRetries++;
-      if (autoRetries < MAX_AUTO) {
-        const msg = `Download failed — retrying (${autoRetries + 1}/${MAX_AUTO})…`;
-        console.warn('[Ollama]', msg);
-        sendLoadingUpdate(loadingWin, msg, 25);
-        await sleep(3000);
-      }
-    }
-    return false;
-  }
-
-  // Outer loop — user-driven retries restart the full preferred→fallback cascade
-  while (true) {
-    // Try preferred model first
-    const preferredOk = await tryPullModel(preferredModel, '(~4 GB, first launch)');
-    if (preferredOk) return true;
-
-    // Silently try the smaller fallback before bothering the user
-    console.warn(`[Ollama] ${preferredModel} failed — trying fallback ${FALLBACK_MODEL}…`);
-    sendLoadingUpdate(loadingWin, `Trying smaller model (${FALLBACK_MODEL}, ~1 GB)…`, 25);
-    const fallbackOk = await tryPullModel(FALLBACK_MODEL, '(~1 GB)');
-    if (fallbackOk) return true;
-
-    // Both exhausted — show Retry button and wait for user
-    console.error('[Ollama] Both models failed. Waiting for user retry.');
-    if (loadingWin && !loadingWin.isDestroyed()) {
-      loadingWin.webContents.send(
-        'show-retry-button',
-        'AI model download failed — check your internet connection and click Retry.'
-      );
-    }
-    await new Promise((resolve) => ipcMain.once('retry-model-pull', resolve));
-
-    if (loadingWin && !loadingWin.isDestroyed()) {
-      loadingWin.webContents.send('hide-retry-button');
-    }
-    sendLoadingUpdate(loadingWin, 'Retrying AI model download…', 25);
-    await sleep(1000);
-  }
-}
-
-// ── ComfyUI auto-start ───────────────────────────────────────────────────────
-
-/** Returns the first ComfyUI directory found, or null. */
-async function findComfyUIPath() {
-  const home = os.homedir();
-  const candidates = process.platform === 'win32'
-    ? [
-        path.join(home, 'ComfyUI'),
-        path.join(home, 'comfyui'),
-        'C:\\ComfyUI',
-      ]
-    : [
-        path.join(home, 'ComfyUI'),
-        path.join(home, 'comfyui'),
-        path.join(home, 'Applications', 'ComfyUI'),
-        '/opt/ComfyUI',
-      ];
-
-  for (const p of candidates) {
-    if (fs.existsSync(path.join(p, 'main.py'))) {
-      console.log('[ComfyUI] Found installation at', p);
-      return p;
-    }
-  }
-  return null;
-}
-
-/** Returns true if a command is available on PATH. */
-// Packaged Electron apps on macOS get a minimal launchd PATH (/usr/bin:/bin only).
-// Homebrew (/opt/homebrew/bin) and user installs (/usr/local/bin) are not included.
-// We build an enriched PATH and probe absolute candidate paths for tools.
-const ENRICHED_PATH = process.platform === 'win32'
-  ? [process.env.PATH || ''].join(';')
-  : [
-      '/opt/homebrew/bin',
-      '/usr/local/bin',
-      '/opt/anaconda3/bin',
-      '/usr/bin',
-      '/bin',
-      '/usr/sbin',
-      '/sbin',
-      process.env.PATH || '',
-    ].join(':');
-
-const GIT_CANDIDATES = process.platform === 'win32'
-  ? [
-      'C:\\Program Files\\Git\\bin\\git.exe',
-      'C:\\Program Files\\Git\\cmd\\git.exe',
-      'C:\\Program Files (x86)\\Git\\bin\\git.exe',
-      'git.exe',
-    ]
-  : [
-      '/usr/bin/git',
-      '/opt/homebrew/bin/git',
-      '/usr/local/bin/git',
-    ];
-
-const PYTHON_CANDIDATES = process.platform === 'win32'
-  ? [
-      // Standard Python.org installer locations on Windows
-      path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Python', 'Python311', 'python.exe'),
-      path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Python', 'Python312', 'python.exe'),
-      path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Python', 'Python310', 'python.exe'),
-      'C:\\Python311\\python.exe',
-      'C:\\Python312\\python.exe',
-      'python.exe',
-      'python3.exe',
-    ]
-  : [
-      '/opt/homebrew/bin/python3',
-      '/usr/local/bin/python3',
-      '/opt/anaconda3/bin/python3',
-      // Python.org framework installs
-      '/Library/Frameworks/Python.framework/Versions/3.13/bin/python3',
-      '/Library/Frameworks/Python.framework/Versions/3.12/bin/python3',
-      '/Library/Frameworks/Python.framework/Versions/3.11/bin/python3',
-      '/Library/Frameworks/Python.framework/Versions/3.10/bin/python3',
-      '/Library/Frameworks/Python.framework/Versions/3.9/bin/python3',
-      '/usr/bin/python3',
-    ];
-
-// Embedded Python location for Windows (set up automatically if no system Python found)
-const WIN_PYTHON_DIR = path.join(os.homedir(), 'AppData', 'Roaming', 'Imagginary', 'python');
-const WIN_PYTHON_EXE = path.join(WIN_PYTHON_DIR, 'python.exe');
-
-/** Try each candidate path and return the first one that runs successfully. */
-function findCommand(candidates) {
-  return new Promise((resolve) => {
-    let i = 0;
-    function tryNext() {
-      if (i >= candidates.length) return resolve(null);
-      const cmd = candidates[i++];
-      console.log('[findCommand] trying:', cmd);
-      execFile(cmd, ['--version'], { timeout: 5000, env: { ...process.env, PATH: ENRICHED_PATH } }, (err) => {
-        console.log(`[findCommand] ${cmd}: ${err ? 'not found — ' + err.code : 'OK'}`);
-        if (!err) resolve(cmd);
-        else tryNext();
-      });
-    }
-    tryNext();
-  });
-}
-
-/** Download a URL to a local file, following redirects. */
-function httpsDownload(url, destPath) {
-  return new Promise((resolve, reject) => {
-    function get(u) {
-      https.get(u, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume(); // drain and release the socket before following redirect
-          return get(res.headers.location);
-        }
-        if (res.statusCode !== 200) {
-          return reject(new Error(`Model download failed (${res.statusCode}). Check your internet connection and try again.`));
-        }
-        const file = fs.createWriteStream(destPath);
-        res.pipe(file);
-        file.on('finish', () => file.close(resolve));
-        file.on('error', (e) => { fs.unlink(destPath, () => {}); reject(e); });
-      }).on('error', reject);
-    }
-    get(url);
-  });
-}
-
-/**
- * Ensure a working Python 3 binary is available on Windows.
- * If a system Python is found, returns its path immediately.
- * Otherwise downloads the Python 3.11 embeddable package, bootstraps pip,
- * and installs virtualenv — then returns the embedded python.exe path.
- * macOS: never called.
- */
-async function ensureWindowsPython(setInstallMsg) {
-  // Already set up from a previous launch
-  if (fs.existsSync(WIN_PYTHON_EXE)) {
-    console.log('[Python] Using cached embedded Python at', WIN_PYTHON_EXE);
-    return WIN_PYTHON_EXE;
-  }
-
-  // Check for a system Python first (rare but possible)
-  const systemPython = await findCommand(PYTHON_CANDIDATES);
-  if (systemPython) {
-    console.log('[Python] Found system Python at', systemPython);
-    return systemPython;
-  }
-
-  // No Python found — download the embeddable package
-  console.log('[Python] No system Python found — downloading embeddable Python 3.11…');
-  setInstallMsg('Setting up Python…');
-
-  const zipUrl = 'https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip';
-  const zipPath = path.join(os.tmpdir(), 'python-embed.zip');
-
-  await httpsDownload(zipUrl, zipPath);
-  console.log('[Python] Downloaded embeddable package to', zipPath);
-
-  fs.mkdirSync(WIN_PYTHON_DIR, { recursive: true });
-
-  // Extract (Windows 10+ tar.exe supports zip)
-  await new Promise((resolve, reject) => {
-    const tar = spawn('tar', ['-xf', zipPath, '-C', WIN_PYTHON_DIR], { stdio: 'pipe' });
-    tar.stderr.on('data', (d) => console.log('[Python extract]', d.toString().trim()));
-    tar.on('error', reject);
-    tar.on('close', (code) => {
-      fs.unlink(zipPath, () => {});
-      code === 0 ? resolve() : reject(new Error('ComfyUI setup failed. Please check your internet connection and try again.'));
-    });
-  });
-
-  // The embeddable package ships with a python3XX._pth file that disables site-packages
-  // by default (keeps '#import site' commented). Uncomment it so pip and installed
-  // packages are importable.
-  const pthFiles = fs.readdirSync(WIN_PYTHON_DIR).filter((f) => f.endsWith('._pth'));
-  for (const pthFile of pthFiles) {
-    const pthPath = path.join(WIN_PYTHON_DIR, pthFile);
-    const pth = fs.readFileSync(pthPath, 'utf8');
-    fs.writeFileSync(pthPath, pth.replace('#import site', 'import site'), 'utf8');
-    console.log('[Python] Enabled site-packages in', pthFile);
-  }
-  fs.mkdirSync(path.join(WIN_PYTHON_DIR, 'Lib', 'site-packages'), { recursive: true });
-
-  // Bootstrap pip via get-pip.py
-  console.log('[Python] Bootstrapping pip…');
-  const getPipPath = path.join(os.tmpdir(), 'get-pip.py');
-  await httpsDownload('https://bootstrap.pypa.io/get-pip.py', getPipPath);
-
-  await new Promise((resolve, reject) => {
-    const proc = spawn(WIN_PYTHON_EXE, [getPipPath], { stdio: 'pipe' });
-    proc.stdout.on('data', (d) => console.log('[pip bootstrap]', d.toString().trim()));
-    proc.stderr.on('data', (d) => console.log('[pip bootstrap]', d.toString().trim()));
-    proc.on('error', reject);
-    proc.on('close', (code) => {
-      fs.unlink(getPipPath, () => {});
-      code === 0 ? resolve() : reject(new Error('ComfyUI setup failed. Please check your internet connection and try again.'));
-    });
-  });
-
-  // Install virtualenv — the embeddable Python lacks ensurepip so we can't use
-  // the stdlib 'venv' module; virtualenv works without it.
-  console.log('[Python] Installing virtualenv…');
-  await new Promise((resolve, reject) => {
-    const proc = spawn(WIN_PYTHON_EXE, ['-m', 'pip', 'install', '--quiet', 'virtualenv'], { stdio: 'pipe' });
-    proc.stdout.on('data', (d) => console.log('[pip]', d.toString().trim()));
-    proc.stderr.on('data', (d) => console.log('[pip]', d.toString().trim()));
-    proc.on('error', reject);
-    proc.on('close', (code) => code === 0 ? resolve() : reject(new Error('ComfyUI setup failed. Please check your internet connection and try again.')));
-  });
-
-  console.log('[Python] Embedded Python ready at', WIN_PYTHON_EXE);
-  return WIN_PYTHON_EXE;
-}
-
-// Pinned ComfyUI release — update this when testing against a newer version.
-// Using a tag prevents a master-HEAD breakage from silently affecting new installs.
-const COMFYUI_PINNED_REF = 'v0.3.12';
-
-/**
- * Download ComfyUI as a ZIP (no git required).
- * Used on Windows where git is rarely pre-installed.
- */
-function downloadComfyUIZip(comfyPath, setInstallMsg) {
-  return new Promise((resolve, reject) => {
-    const zipUrl = `https://github.com/comfyanonymous/ComfyUI/archive/refs/tags/${COMFYUI_PINNED_REF}.zip`;
-    const zipDest = path.join(os.tmpdir(), `comfyui-${COMFYUI_PINNED_REF}.zip`);
-    const extractDir = path.dirname(comfyPath);
-
-    setInstallMsg('Downloading ComfyUI… (first launch, ~150 MB)');
-    console.log('[ComfyUI] Downloading zip from', zipUrl);
-
-    httpsDownload(zipUrl, zipDest).then(() => {
-      setInstallMsg('Extracting ComfyUI…');
-      console.log('[ComfyUI] Extracting', zipDest, 'to', extractDir);
-      // Use PowerShell Expand-Archive on Windows — tar's zip support is unreliable
-      // across Windows versions. On macOS/Linux, tar handles zip natively.
-      let extractor, extractArgs;
-      if (process.platform === 'win32') {
-        extractor = 'powershell';
-        extractArgs = ['-NoProfile', '-NonInteractive', '-Command',
-          `Expand-Archive -LiteralPath '${zipDest}' -DestinationPath '${extractDir}' -Force`];
-      } else {
-        extractor = 'tar';
-        extractArgs = ['-xf', zipDest, '-C', extractDir];
-      }
-      const tar = spawn(extractor, extractArgs, { stdio: 'pipe' });
-      tar.stderr.on('data', (d) => console.log('[ComfyUI extract]', d.toString().trim()));
-      tar.on('error', reject);
-      tar.on('close', (code) => {
-        fs.unlink(zipDest, () => {});
-        if (code !== 0) return reject(new Error(`Extraction failed (code ${code})`));
-        // GitHub tag archives extract to ComfyUI-<version> (strips leading 'v')
-        const tagFolder = COMFYUI_PINNED_REF.replace(/^v/, '');
-        const extracted = path.join(extractDir, `ComfyUI-${tagFolder}`);
-        try { fs.renameSync(extracted, comfyPath); } catch (e) { return reject(e); }
-        console.log('[ComfyUI] Extracted to', comfyPath);
-        resolve();
-      });
-    }).catch(reject);
-  });
-}
-
-/** Clone ComfyUI and pip-install its deps. Returns the install path, or null on failure. */
-async function installComfyUI(loadingWin) {
-  console.log('[Phase14] installComfyUI() called');
-  const comfyPath = path.join(os.homedir(), 'ComfyUI');
-
-  const setInstallMsg = (msg) => {
-    serviceLaunchStatus.comfyuiInstallMessage = msg;
-    sendLoadingUpdate(loadingWin, msg, 56);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('comfyui-status-update', msg);
-    }
-  };
-
-  setInstallMsg('Checking prerequisites for ComfyUI…');
-  console.log('[ComfyUI] Checking for git and python3…');
-
-  const gitBin = await findCommand(GIT_CANDIDATES);
-  if (!gitBin && process.platform !== 'win32') {
-    setInstallMsg('⚠ git not found — install Xcode Command Line Tools');
-    console.warn('[ComfyUI] git unavailable — cannot auto-install');
-    return null;
-  }
-  if (!gitBin) {
-    console.log('[ComfyUI] git not found on Windows — will use ZIP download');
-  } else {
-    console.log('[ComfyUI] Using git:', gitBin);
-  }
-
-  const isWin = process.platform === 'win32';
-
-  let pythonBin;
-  if (isWin) {
-    try {
-      pythonBin = await ensureWindowsPython(setInstallMsg);
-    } catch (err) {
-      setInstallMsg(`⚠ Python setup failed: ${err.message.slice(0, 50)}`);
-      console.error('[ComfyUI] Windows Python setup failed:', err.message);
-      return null;
-    }
-  } else {
-    pythonBin = await findCommand(PYTHON_CANDIDATES);
-    if (!pythonBin) {
-      setInstallMsg('⚠ Python 3 not found — install Python to continue');
-      console.warn('[ComfyUI] Python unavailable — cannot auto-install');
-      return null;
-    }
-  }
-  console.log('[ComfyUI] Using python:', pythonBin);
-
-  const spawnEnv = { ...process.env, PATH: ENRICHED_PATH, ...(isWin ? {} : { HOME: os.homedir() }) };
-  const venvPython = isWin
-    ? path.join(comfyPath, 'venv', 'Scripts', 'python.exe')
-    : path.join(comfyPath, 'venv', 'bin', 'python3');
-  const venvPip = isWin
-    ? path.join(comfyPath, 'venv', 'Scripts', 'pip.exe')
-    : path.join(comfyPath, 'venv', 'bin', 'pip');
-
-  // Embeddable Python lacks ensurepip, so 'python -m venv' won't work on Windows.
-  // Use 'python -m virtualenv' instead (installed during ensureWindowsPython).
-  const venvModule = isWin ? 'virtualenv' : 'venv';
-
-  try {
-    // 1. Fetch ComfyUI source — git clone on macOS/Linux, ZIP download on Windows
-    if (gitBin) {
-      // Clean up any partial/broken clone so `git clone` doesn't fail on existing dir
-      if (fs.existsSync(comfyPath) && !fs.existsSync(path.join(comfyPath, '.git'))) {
-        console.warn('[ComfyUI] Detected incomplete installation at', comfyPath, '— removing before retry');
-        fs.rmSync(comfyPath, { recursive: true, force: true });
-      }
-      setInstallMsg('Cloning ComfyUI (first launch, ~2 min)…');
-      console.log('[ComfyUI] Cloning to', comfyPath);
-      await new Promise((resolve, reject) => {
-        const git = spawn(gitBin, [
-          'clone', '--branch', COMFYUI_PINNED_REF, '--depth', '1',
-          'https://github.com/comfyanonymous/ComfyUI', comfyPath,
-        ], {
-          stdio: 'pipe',
-          env: spawnEnv,
-        });
-        git.stdout.on('data', (d) => console.log('[ComfyUI clone]', d.toString().trim()));
-        git.stderr.on('data', (d) => console.log('[ComfyUI clone]', d.toString().trim()));
-        git.on('error', reject);
-        git.on('close', (code) => code === 0 ? resolve() : reject(new Error('ComfyUI setup failed. Please check your internet connection and try again.')));
-      });
-    } else {
-      await downloadComfyUIZip(comfyPath, setInstallMsg);
-    }
-
-    // 2. Create a dedicated venv — isolates deps from system/Conda Python entirely
-    setInstallMsg('Creating Python virtual environment…');
-    console.log('[ComfyUI] Creating venv at', path.join(comfyPath, 'venv'));
-    await new Promise((resolve, reject) => {
-      const venv = spawn(pythonBin, ['-m', venvModule, path.join(comfyPath, 'venv')], {
-        stdio: 'pipe',
-        env: spawnEnv,
-      });
-      venv.stdout.on('data', (d) => console.log('[ComfyUI venv]', d.toString().trim()));
-      venv.stderr.on('data', (d) => console.log('[ComfyUI venv]', d.toString().trim()));
-      venv.on('error', reject);
-      venv.on('close', (code) => code === 0 ? resolve() : reject(new Error('ComfyUI setup failed. Please check your internet connection and try again.')));
-    });
-
-    // 3. Install requirements into the venv — full output captured for debugging
-    setInstallMsg('Installing ComfyUI dependencies (this takes a few minutes)…');
-    console.log('[ComfyUI] Installing requirements with venv pip:', venvPip);
-    if (!fs.existsSync(venvPip)) {
-      throw new Error(`Python virtual environment is incomplete (pip not found at ${venvPip}). Try deleting the venv folder and restarting the app.`);
-    }
-    await new Promise((resolve, reject) => {
-      const pip = spawn(venvPip, ['install', '-r', 'requirements.txt'], {
-        cwd: comfyPath,
-        stdio: 'pipe',
-        env: spawnEnv,
-      });
-      // Log ALL output — no --quiet so failures are visible in debug.log
-      pip.stdout.on('data', (d) => console.log('[ComfyUI pip]', d.toString().trimEnd()));
-      pip.stderr.on('data', (d) => console.log('[ComfyUI pip]', d.toString().trimEnd()));
-      pip.on('error', reject);
-      pip.on('close', (code) => code === 0 ? resolve() : reject(new Error('ComfyUI setup failed. Please check your internet connection and try again.')));
-    });
-
-    setInstallMsg('ComfyUI installed — starting up…');
-    console.log('[ComfyUI] Auto-install complete at', comfyPath);
-    return comfyPath;
-  } catch (err) {
-    console.error('[ComfyUI] Auto-install failed:', err.message);
-    setInstallMsg(`ComfyUI install failed: ${err.message.slice(0, 55)}`);
-    return null;
-  }
-}
-
-/** Try each Python binary and return the first one that runs. */
-async function findWorkingPython(comfyPath) {
-  const venvBin = process.platform === 'win32'
-    ? path.join(comfyPath, 'venv', 'Scripts', 'python.exe')
-    : path.join(comfyPath, 'venv', 'bin', 'python3');
-
-  const candidates = [
-    venvBin,
-    path.join(comfyPath, 'venv', 'bin', 'python'),
-    ...PYTHON_CANDIDATES,
-  ];
-
-  for (const py of candidates) {
-    const works = await new Promise((resolve) => {
-      execFile(py, ['--version'], { timeout: 5000, env: { ...process.env, PATH: ENRICHED_PATH } }, (err) => resolve(!err));
-    });
-    if (works) {
-      console.log('[ComfyUI] Using Python:', py);
-      return py;
-    }
-  }
-  return null;
-}
-
-async function startComfyUI(loadingWin) {
-  console.log('[Phase14] startComfyUI() called');
-  sendLoadingUpdate(loadingWin, 'Checking ComfyUI…', 55);
-
-  // Already running externally — use it.
-  if (await isPortOpen(8188, '/system_stats')) {
-    console.log('[ComfyUI] Already running externally.');
-    serviceLaunchStatus.comfyui = 'external';
-    return { ok: true, comfyPath: null };
-  }
-
-  // Windows: silently install VC++ Redistributable before any native Python/ComfyUI code runs.
-  // A flag file is written after first successful install so we skip it on every subsequent launch.
-  if (process.platform === 'win32' && app.isPackaged) {
-    const vcRedist = path.join(process.resourcesPath, 'bin', 'vc_redist.x64.exe');
-    const vcFlag   = path.join(os.homedir(), 'AppData', 'Roaming', 'Imagginary', 'vc_installed');
-    if (!fs.existsSync(vcFlag) && fs.existsSync(vcRedist)) {
-      sendLoadingUpdate(loadingWin, 'Installing required components…', 55);
-      console.log('[VC++] Running', vcRedist);
-      await new Promise((resolve) => {
-        execFile(vcRedist, ['/quiet', '/norestart'], { timeout: 120_000 }, (err) => {
-          if (err) {
-            console.warn('[VC++] Installer exited with code', err.code, '(may already be installed)');
-          } else {
-            console.log('[VC++] Installed successfully.');
-          }
-          // Write flag regardless — even exit 1638 (already installed) means VC++ is present.
-          try { fs.mkdirSync(path.dirname(vcFlag), { recursive: true }); fs.writeFileSync(vcFlag, '1'); } catch { /* ignore */ }
-          resolve();
-        });
-      });
-    } else if (fs.existsSync(vcFlag)) {
-      console.log('[VC++] Already installed (flag present) — skipping.');
-    } else {
-      console.warn('[VC++] vc_redist.x64.exe not found at', vcRedist);
-    }
-  }
-
-  sendLoadingUpdate(loadingWin, 'Looking for ComfyUI…', 56);
-
-  let comfyPath = await findComfyUIPath();
-
-  if (!comfyPath && app.isPackaged) {
-    comfyPath = await installComfyUI(loadingWin);
-  }
-
-  if (!comfyPath) {
-    console.warn('[ComfyUI] No installation found.');
-    serviceLaunchStatus.comfyui = 'failed';
-    return { ok: false, comfyPath: null };
-  }
-
-  const python = await findWorkingPython(comfyPath);
-  if (!python) {
-    console.warn('[ComfyUI] No working Python found.');
-    serviceLaunchStatus.comfyui = 'failed';
-    return { ok: false, comfyPath };
-  }
-
-  // Windows only: detect CUDA and fall back to CPU mode if unavailable.
-  // macOS uses MPS automatically and never needs --cpu.
-  let extraArgs = [];
-  if (process.platform === 'win32') {
-    const cudaAvailable = await new Promise((resolve) => {
-      execFile(python, ['-c', 'import torch; print(torch.cuda.is_available())'], { timeout: 15_000 }, (err, stdout) => {
-        if (err) { console.log('[ComfyUI] CUDA check failed — assuming no CUDA'); return resolve(false); }
-        resolve(stdout.trim() === 'True');
-      });
-    });
-    if (!cudaAvailable) {
-      console.log('[ComfyUI] No CUDA GPU detected — adding --cpu flag');
-      extraArgs = ['--cpu'];
-    } else {
-      console.log('[ComfyUI] CUDA GPU detected');
-    }
-  }
-
-  sendLoadingUpdate(loadingWin, 'Starting ComfyUI…', 66);
-  console.log('[ComfyUI] Launching from', comfyPath);
-
-  try {
-    comfyuiProcess = spawn(
-      python,
-      ['main.py', '--port', '8188', '--preview-method', 'none', '--listen', '127.0.0.1', ...extraArgs],
-      {
-        cwd: comfyPath,
-        stdio: 'pipe',
-        detached: false,
-        // No PYTHONPATH override — the venv interpreter already knows its own site-packages.
-        // Setting PYTHONPATH to comfyPath would shadow venv packages with system ones.
-        env: { ...process.env, PATH: ENRICHED_PATH, HOME: os.homedir() },
-      }
-    );
-
-    comfyuiProcess.stdout.on('data', (d) => console.log('[ComfyUI]', d.toString().trim()));
-    comfyuiProcess.stderr.on('data', (d) => {
-      const msg = d.toString().trim();
-      console.log('[ComfyUI]', msg);
-      if (msg.includes('Loading') || msg.includes('Starting') || msg.includes('ready')) {
-        const shortMsg = `ComfyUI: ${msg.slice(0, 60)}`;
-        sendLoadingUpdate(loadingWin, shortMsg, 68);
-        // Also relay to main window once it's open (port wait may still be running)
-        serviceLaunchStatus.comfyuiInstallMessage = shortMsg;
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('comfyui-status-update', shortMsg);
-        }
-      }
-    });
-    comfyuiProcess.on('error', (err) => console.error('[ComfyUI] spawn error:', err.message));
-
-    sendLoadingUpdate(loadingWin, 'Waiting for ComfyUI to start (may take 1–2 minutes)…', 67);
-
-    // 2-minute timeout — model loading takes time
-    const ok = await waitForPort(8188, '/system_stats', 120_000);
-
-    if (ok) {
-      console.log('[ComfyUI] Started successfully.');
-      serviceLaunchStatus.comfyui = 'started';
-      return { ok: true, comfyPath };
-    } else {
-      console.error('[ComfyUI] Timed out waiting for port 8188.');
-      serviceLaunchStatus.comfyui = 'failed';
-      return { ok: false, comfyPath };
-    }
-  } catch (err) {
-    console.error('[ComfyUI] Failed to start:', err.message);
-    serviceLaunchStatus.comfyui = 'failed';
-    return { ok: false, comfyPath };
-  }
-}
-
-// ── Model download ───────────────────────────────────────────────────────────
-
-const MODEL_FILENAME = 'dreamshaper_8.safetensors';
-const MODEL_URL = 'https://huggingface.co/Lykon/DreamShaper/resolve/main/DreamShaper_8_pruned.safetensors?download=true';
-const LEGACY_MODEL_FILENAME = 'deliberate_v3.safetensors';
+// ── Drawing on this computer ─────────────────────────────────────────────────
+// Set up in the background while the window is open (localSetup.mjs).
 
 const PRO_MODEL_FILENAME = 'realvisxl_v4.safetensors';
 const PRO_MODEL_URL = 'https://huggingface.co/SG161222/RealVisXL_V4.0/resolve/main/RealVisXL_V4.0.safetensors?download=true';
 const OPTIONAL_MODEL_FILENAME = 'absolutereality.safetensors';
 const OPTIONAL_MODEL_URL = 'https://civitai.com/api/download/models/132760?type=Model&format=SafeTensor';
 
-function getModelPath(comfyPath) {
-  const base = comfyPath || path.join(os.homedir(), 'ComfyUI');
-  return path.join(base, 'models', 'checkpoints', MODEL_FILENAME);
-}
+// Set by scripts/start-test.mjs, which starts the packaged app only to see that it opens:
+// no local AI is started, and no update is fetched.
+const START_TEST = process.env.IMAGGINARY_START_TEST === '1';
 
-function getLegacyModelPath(comfyPath) {
-  const base = comfyPath || path.join(os.homedir(), 'ComfyUI');
-  return path.join(base, 'models', 'checkpoints', LEGACY_MODEL_FILENAME);
-}
+/** Exists once everything was ready on this computer. Older versions wrote the same file. */
+const setupDoneFlag = () => path.join(app.getPath('userData'), '.imagginary-initialized');
 
-async function checkAndDownloadModel(loadingWin, comfyPath) {
-  const modelPath = getModelPath(comfyPath);
-  const legacyPath = getLegacyModelPath(comfyPath);
-  const checkpointsDir = path.dirname(modelPath);
-  sendLoadingUpdate(loadingWin, 'Checking for storyboard model…', 71);
+const localSetup = createLocalSetup({
+  resourcesPath: process.resourcesPath ?? '',
+  onChange: (state) => {
+    if (state.phase === 'ready') { try { fs.writeFileSync(setupDoneFlag(), String(Date.now())); } catch { /* only asked again */ } }
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('local-setup', state);
+  },
+});
 
-  if (fs.existsSync(modelPath)) {
-    console.log('[Model] DreamShaper 8 already present at', modelPath);
-    serviceLaunchStatus.modelPresent = true;
-    return true;
-  }
-
-  // Existing Deliberate v3 users keep working — no re-download needed
-  if (fs.existsSync(legacyPath)) {
-    console.log('[Model] Deliberate v3 found — using existing model');
-    serviceLaunchStatus.modelPresent = true;
-    return true;
-  }
-
-  console.log('[Model] No model found — downloading DreamShaper 8 to', modelPath);
-  sendLoadingUpdate(loadingWin, 'Downloading storyboard model (~2GB, first launch only)…', 72);
-
-  fs.mkdirSync(checkpointsDir, { recursive: true });
-
-  try {
-    await streamDownload(MODEL_URL, modelPath, (downloaded, total) => {
-      const pct = total > 0 ? Math.round((downloaded / total) * 100) : 0;
-      const mb = Math.round(downloaded / 1024 / 1024);
-      const totalMb = total > 0 ? Math.round(total / 1024 / 1024) : '?';
-      sendLoadingUpdate(loadingWin, `Downloading model… ${mb}MB / ${totalMb}MB (${pct}%)`, 72 + Math.round(pct * 0.23));
-    });
-
-    // Validate — an HTML error page starts with '<' (0x3C); a safetensors file never does
-    const firstByte = Buffer.alloc(1);
-    const fd = fs.openSync(modelPath, 'r');
-    try {
-      fs.readSync(fd, firstByte, 0, 1, 0);
-    } finally {
-      fs.closeSync(fd);
-    }
-    if (firstByte[0] === 0x3c) {
-      fs.unlinkSync(modelPath);
-      console.error('[Model] Downloaded file is an HTML page — removing corrupt file');
-      return false;
-    }
-
-    serviceLaunchStatus.modelPresent = true;
-    return true;
-  } catch (err) {
-    console.error('[Model] Download failed:', err.message);
-    // Non-fatal — recovery banner in app allows manual retry
-    return false;
-  }
-}
-
-/**
- * Remove any .safetensors files whose first byte is '<' (0x3C) — these are
- * HTML error pages saved during a failed HuggingFace redirect download.
- * Returns the number of valid models that survive.
- */
-function cleanupCorruptModels(checkpointsDir) {
-  if (!fs.existsSync(checkpointsDir)) return 0;
-  const files = fs.readdirSync(checkpointsDir).filter((f) => f.endsWith('.safetensors'));
-  let validCount = 0;
-  for (const file of files) {
-    const filePath = path.join(checkpointsDir, file);
-    try {
-      const buf = Buffer.alloc(1);
-      const fd = fs.openSync(filePath, 'r');
-      try {
-        fs.readSync(fd, buf, 0, 1, 0);
-      } finally {
-        fs.closeSync(fd);
-      }
-      if (buf[0] === 0x3c) {
-        fs.unlinkSync(filePath);
-        console.log('[Model] Removed corrupt model (HTML page):', file);
-      } else {
-        validCount++;
-      }
-    } catch (e) {
-      console.warn('[Model] Could not inspect', file, e.message);
-    }
-  }
-  return validCount;
-}
-
-/** Stream an HTTPS download with redirect following and progress callbacks. */
-function streamDownload(url, destPath, onProgress, redirectCount = 0) {
-  return new Promise((resolve, reject) => {
-    if (redirectCount > 5) return reject(new Error('Too many redirects'));
-
-    const mod = url.startsWith('https') ? https : http;
-    const req = mod.get(url, (res) => {
-      // Follow redirects (HuggingFace uses them)
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume();
-        streamDownload(res.headers.location, destPath, onProgress, redirectCount + 1)
-          .then(resolve)
-          .catch(reject);
-        return;
-      }
-      if (res.statusCode !== 200) {
-        res.resume();
-        return reject(new Error(`Model download failed (${res.statusCode}). Check your internet connection and try again.`));
-      }
-
-      const total = parseInt(res.headers['content-length'] || '0', 10);
-      let downloaded = 0;
-      const tmpPath = destPath + '.download';
-      const out = fs.createWriteStream(tmpPath);
-
-      res.on('data', (chunk) => {
-        downloaded += chunk.length;
-        onProgress(downloaded, total);
-      });
-
-      res.pipe(out);
-      out.on('finish', () => {
-        try {
-          fs.renameSync(tmpPath, destPath);
-          resolve();
-        } catch (err) {
-          // renameSync can fail with EXDEV (cross-device) or EPERM (Windows file lock)
-          reject(new Error(`Failed to finalise download: ${err.message}`));
-        }
-      });
-      out.on('error', (err) => {
-        fs.unlink(tmpPath, () => {});
-        reject(err);
-      });
-    });
-
-    req.on('error', reject);
+/** Starts what is installed, and downloads the rest for those who draw on this computer. */
+function startLocalParts() {
+  if (!app.isPackaged || START_TEST) return; // in development you start Ollama and ComfyUI yourself
+  void localSetup.start({
+    download: fetchMissing({ choice: store.get('localDrawing'), licensed: !!readLicense(), done: fs.existsSync(setupDoneFlag()) }),
   });
-}
-
-// ── First-launch flag ────────────────────────────────────────────────────────
-
-function isFirstLaunch() {
-  const flagPath = path.join(app.getPath('userData'), '.imagginary-initialized');
-  return !fs.existsSync(flagPath);
-}
-
-function markLaunched() {
-  const flagPath = path.join(app.getPath('userData'), '.imagginary-initialized');
-  try { fs.writeFileSync(flagPath, Date.now().toString(), 'utf8'); } catch { /* ignore */ }
-}
-
-// ── Service startup orchestrator ─────────────────────────────────────────────
-
-function ensureOllamaRunner() {
-  if (!app.isPackaged || process.platform !== 'darwin') return;
-  const runnerDir = '/Applications/Ollama.app/Contents/Resources';
-  if (fs.existsSync(path.join(runnerDir, 'ollama'))) return;
-  console.log('[Ollama] Copying bundled Ollama runner to system location…');
-  try {
-    fs.mkdirSync(runnerDir, { recursive: true });
-    const srcDir = path.join(process.resourcesPath, 'bin');
-    for (const file of fs.readdirSync(srcDir)) {
-      const src = path.join(srcDir, file);
-      if (!fs.statSync(src).isFile()) continue;
-      const dest = path.join(runnerDir, file);
-      fs.copyFileSync(src, dest);
-      fs.chmodSync(dest, 0o755);
-    }
-    console.log('[Ollama] Ollama runner ready.');
-  } catch (err) {
-    console.error('[Ollama] Failed to install runner (permission issue?):', err.message);
-    dialog.showErrorBox(
-      'Setup Error',
-      `Imagginary couldn't set up a required component.\n\nTry moving the app to your Applications folder and relaunching.\n\nDetails: ${err.message}`
-    );
-    throw err;
-  }
-}
-
-async function startBundledServices(loadingWin) {
-  console.log('[Phase14] startBundledServices called, isPackaged:', app.isPackaged);
-  serviceLaunchStatus.autoStartAttempted = true;
-
-  // 0. Ensure Ollama runner files are in place before starting the server
-  ensureOllamaRunner();
-
-  // 1. Ollama
-  const ollamaOk = await startOllama(loadingWin);
-  sendLoadingUpdate(loadingWin, ollamaOk ? 'Ollama ready.' : 'Ollama unavailable — continuing.', 20);
-
-  // 2. AI model (qwen2.5:3b) — ensureOllamaModel polls for ~/.ollama/id_ed25519 internally
-  if (ollamaOk) {
-    await ensureOllamaModel(loadingWin, 'qwen2.5:3b');
-  }
-  sendLoadingUpdate(loadingWin, 'AI model ready.', 54);
-
-  // 3. ComfyUI (auto-installs if not found in packaged build)
-  console.log('[Phase14] Checking for ComfyUI...');
-  const { ok: comfyOk, comfyPath } = await startComfyUI(loadingWin);
-  sendLoadingUpdate(loadingWin, comfyOk ? 'ComfyUI ready.' : 'ComfyUI not available — continuing.', 70);
-  // Push connected status to renderer immediately — don't wait for polling
-  if (comfyOk && mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('comfyui-connected');
-  }
-
-  // 3b. Remove any corrupt (HTML) model files left over from a bad download
-  if (comfyPath) {
-    const checkpointsDir = path.join(comfyPath, 'models', 'checkpoints');
-    const validModels = cleanupCorruptModels(checkpointsDir);
-    // Fix 6: if cleanup wiped all models, reset the first-launch flag so the
-    // correct model gets re-downloaded on next startup
-    if (validModels === 0 && !isFirstLaunch()) {
-      const flagPath = path.join(app.getPath('userData'), '.imagginary-initialized');
-      try { fs.unlinkSync(flagPath); } catch { /* already gone */ }
-      console.log('[Model] All models were corrupt — reset first-launch flag for re-download');
-    }
-  }
-
-  // 4. Model download on first launch — markLaunched only after model is confirmed present
-  if (isFirstLaunch()) {
-    if (comfyOk) {
-      await checkAndDownloadModel(loadingWin, comfyPath);
-      markLaunched();
-    }
-    // If comfyOk is false, don't mark launched — retry next time ComfyUI comes up
-  } else {
-    const primaryPath = getModelPath(comfyPath);
-    const legacyPath = getLegacyModelPath(comfyPath);
-    serviceLaunchStatus.modelPresent = fs.existsSync(primaryPath) || fs.existsSync(legacyPath);
-  }
-
-  sendLoadingUpdate(loadingWin, 'Opening Imagginary…', 100);
-  await sleep(400);
 }
 
 // ── Windows ──────────────────────────────────────────────────────────────────
-
-function createLoadingWindow() {
-  const win = new BrowserWindow({
-    width: 420,
-    height: 400,
-    frame: false,
-    transparent: false,
-    resizable: false,
-    center: true,
-    backgroundColor: '#0a0a0a',
-    webPreferences: {
-      preload: path.join(__dirname, 'loading-preload.js'),
-      nodeIntegration: false,
-      contextIsolation: true,
-    },
-  });
-  win.loadFile(path.join(__dirname, 'loading.html'));
-  return win;
-}
-
 
 function createMainWindow() {
   mainWindow = new BrowserWindow({
@@ -1266,7 +131,7 @@ function createMainWindow() {
 
   // Auto-update: download in background; show banner on update-available
   // Errors (e.g. code signature validation) are caught silently — banner stays visible
-  if (app.isPackaged) {
+  if (app.isPackaged && !START_TEST) {
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.on('update-available', () => {
@@ -1445,22 +310,9 @@ app.whenReady().then(async () => {
   const proxyPort = await startComfyUIProxy();
   console.log('[ComfyUI Proxy] Port assigned:', proxyPort);
 
-  if (app.isPackaged) {
-    // ── Packaged: show loading → start services → open main window ────────
-    const loadingWin = createLoadingWindow();
-
-    try {
-      await startBundledServices(loadingWin);
-    } catch (err) {
-      console.error('[Startup] Unexpected error during service startup:', err);
-    }
-
-    if (!loadingWin.isDestroyed()) loadingWin.close();
-    createMainWindow();
-  } else {
-    // ── Dev: skip auto-start, open main window immediately ────────────────
-    createMainWindow();
-  }
+  // The window never waits for the local AI.
+  createMainWindow();
+  startLocalParts();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
@@ -1510,16 +362,7 @@ app.on('second-instance', (_event, argv) => {
 
 // ── Graceful shutdown ────────────────────────────────────────────────────────
 
-app.on('before-quit', () => {
-  if (ollamaProcess && !ollamaProcess.killed) {
-    console.log('[Shutdown] Stopping Ollama.');
-    ollamaProcess.kill('SIGTERM');
-  }
-  if (comfyuiProcess && !comfyuiProcess.killed) {
-    console.log('[Shutdown] Stopping ComfyUI.');
-    comfyuiProcess.kill('SIGTERM');
-  }
-});
+app.on('before-quit', () => localSetup.quit());
 
 // ── IPC Security helpers ──────────────────────────────────────────────────────
 
@@ -1580,8 +423,17 @@ const MAX_PROJECT_SIZE = 400 * 1024 * 1024; // 400 MB
 
 // ── IPC Handlers ──────────────────────────────────────────────────────────────
 
-// Service launch status — called by App.tsx on mount
-ipcMain.handle('get-service-launch-status', () => ({ ...serviceLaunchStatus }));
+ipcMain.handle('get-local-setup', () => localSetup.state());
+ipcMain.handle('start-local-setup', () => {
+  store.set('localDrawing', true); // goes on by itself after a restart
+  void localSetup.start({ download: true });
+  return { success: true };
+});
+ipcMain.handle('stop-local-setup', async () => {
+  store.set('localDrawing', false);
+  await localSetup.stop();
+  return { success: true };
+});
 
 // Service health checks — renderer fetch() is blocked by CSP in packaged file:// context;
 // running checks here in the main process bypasses that restriction entirely.
@@ -1634,37 +486,8 @@ ipcMain.handle('get-comfyui-proxy-port', () => {
   return comfyuiProxyPort;
 });
 
-// Model download — called from renderer recovery banner or WelcomeFlow
-ipcMain.handle('download-models', async (event) => {
-  const comfyPath = await findComfyUIPath();
-  const modelPath = getModelPath(comfyPath);
-  const legacyPath = getLegacyModelPath(comfyPath);
-
-  if (fs.existsSync(modelPath) || fs.existsSync(legacyPath)) {
-    return { success: true, cached: true };
-  }
-
-  try {
-    const modelsDir = path.dirname(modelPath);
-    fs.mkdirSync(modelsDir, { recursive: true });
-
-    await streamDownload(MODEL_URL, modelPath, (downloaded, total) => {
-      const pct = total > 0 ? Math.round((downloaded / total) * 100) : 0;
-      try { event.sender.send('download-model-progress', { pct, downloaded, total }); } catch { /* ignore */ }
-    });
-
-    serviceLaunchStatus.modelPresent = true;
-    // Mark launched after successful recovery download so the first-launch path
-    // doesn't re-run on the next startup.
-    if (isFirstLaunch()) markLaunched();
-    return { success: true, cached: false };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-});
-
 ipcMain.handle('download-pro-model', async (event) => {
-  const comfyPath = await findComfyUIPath();
+  const comfyPath = findComfyUIPath();
   const base = comfyPath || path.join(os.homedir(), 'ComfyUI');
   const proModelPath = path.join(base, 'models', 'checkpoints', PRO_MODEL_FILENAME);
 
@@ -1702,7 +525,7 @@ ipcMain.handle('download-pro-model', async (event) => {
 });
 
 ipcMain.handle('download-absolute-reality', async (event) => {
-  const comfyBase = await findComfyUIPath();
+  const comfyBase = findComfyUIPath();
   const base = comfyBase || path.join(os.homedir(), 'ComfyUI');
   const modelPath = path.join(base, 'models', 'checkpoints', OPTIONAL_MODEL_FILENAME);
 
@@ -1777,7 +600,7 @@ ipcMain.handle('delete-comfy-input-file', async (_event, filename) => {
   try {
     // Use the same path-resolution logic as the rest of the app rather than hardcoding ~/ComfyUI,
     // since ComfyUI may be installed at /opt/ComfyUI or another candidate path.
-    const comfyBase = await findComfyUIPath() ?? path.join(os.homedir(), 'ComfyUI');
+    const comfyBase = findComfyUIPath() ?? path.join(os.homedir(), 'ComfyUI');
     const comfyInputDir = path.join(comfyBase, 'input');
     const filePath = safeJoin(comfyInputDir, filename); // throws if filename contains '..'
     if (fs.existsSync(filePath)) {
@@ -2715,6 +1538,8 @@ function readLicense() {
 
 function writeLicense(license) {
   fs.writeFileSync(getLicensePath(), JSON.stringify(signLicense(license), null, 2), 'utf8');
+  // Drawing moves to the cloud: downloads that the user did not ask for are not needed any more.
+  if (localSetup.state().phase === 'working' && localSetup.state().download && store.get('localDrawing') !== true) void localSetup.stop();
 }
 
 registerCloudHandlers({
@@ -2871,7 +1696,6 @@ ipcMain.handle('download-controlnet-openpose', async (event) => {
 
     return { success: true, alreadyInstalled: false };
   } catch (err) {
-    try { if (fs.existsSync(modelPath + '.download')) fs.unlinkSync(modelPath + '.download'); } catch { /* ignore */ }
     return { success: false, error: err.message };
   }
 });

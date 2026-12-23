@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { RefreshCw, ChevronRight, ChevronLeft, Clapperboard, X } from 'lucide-react';
-import { ServiceStatus, StyleProfile } from '../types';
+import { StyleProfile } from '../types';
+import type { LocalDrawing } from '../services/localDrawing';
+import type { LocalSetupState } from '../types/electron';
+import LocalSetupBar from './LocalSetupBar';
 import { telemetryService } from '../services/TelemetryService';
 import {
   STYLE_CLASSIC_STORYBOARD,
@@ -40,9 +43,8 @@ export interface WelcomeCompleteParams {
 }
 
 interface Props {
-  serviceStatus: ServiceStatus;
-  servicesAutoStarted?: boolean;
-  comfyuiInstallMessage?: string;
+  drawing: LocalDrawing;
+  setup: LocalSetupState;
   onRefreshServices: () => void;
   onComplete: (params: WelcomeCompleteParams) => void;
   isDismissible?: boolean;
@@ -52,25 +54,8 @@ interface Props {
   onActivateLicense?: () => void;
 }
 
-function ServiceRow({ label, status, statusText }: { label: string; status: string; statusText?: string }) {
-  const isOk = status === 'connected';
-  const isChecking = status === 'checking';
-  const isInstalling = !!statusText && !isOk && !isChecking;
-  const dotColor = isOk ? 'bg-green-400' : isChecking ? 'bg-yellow-400 animate-pulse' : isInstalling ? 'bg-yellow-400 animate-pulse' : 'bg-red-500';
-  const textColor = isOk ? 'text-green-400' : (isChecking || isInstalling) ? 'text-yellow-400' : 'text-red-400';
-  const displayText = statusText ?? (isOk ? 'Running — ready' : isChecking ? 'Checking…' : 'Not running');
-  return (
-    <div className="flex items-center gap-3">
-      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${dotColor}`} />
-      <span className="text-sm text-gray-200 w-28">{label}</span>
-      <span className={`text-sm ${textColor}`}>{displayText}</span>
-    </div>
-  );
-}
-
-export default function WelcomeFlow({ serviceStatus, servicesAutoStarted = false, comfyuiInstallMessage = '', onRefreshServices, onComplete, isDismissible = false, onDismiss, isPro = false, onActivateLicense }: Props) {
-  // Skip step 1 (service setup) entirely when the main process auto-started services.
-  const [step, setStep] = useState(servicesAutoStarted ? 2 : 1);
+export default function WelcomeFlow({ drawing, setup, onRefreshServices, onComplete, isDismissible = false, onDismiss, isPro = false, onActivateLicense }: Props) {
+  const [step, setStep] = useState(1);
   const [projectType, setProjectType] = useState<ProjectType | null>(null);
   const [projectTitle, setProjectTitle] = useState('Untitled Project');
   const [shotDescription, setShotDescription] = useState('');
@@ -92,34 +77,13 @@ export default function WelcomeFlow({ serviceStatus, servicesAutoStarted = false
     return () => { autoAdvancedRef.current = false; };
   }, []);
 
-  // Auto-advance from step 1 to step 2 if both services become green
-  // (covers manual-start and the case where autoStarted races with service polling)
+  // Nothing to set up: go straight to the first question.
+  const canDraw = isPro || drawing.ready;
   useEffect(() => {
-    if (step !== 1 || autoAdvancedRef.current) return;
-    if (isPro || (serviceStatus.ollama === 'connected' && serviceStatus.comfyui === 'connected')) {
-      autoAdvancedRef.current = true;
-      setTimeout(() => setStep(2), 800);
-    }
-  }, [serviceStatus, step, isPro]);
-
-  // Mirror serviceStatus into a ref so the polling interval can read it without being recreated
-  const serviceStatusRef = useRef(serviceStatus);
-  useEffect(() => { serviceStatusRef.current = serviceStatus; }, [serviceStatus]);
-
-  // Auto-poll every 10 s in packaged mode while services are still starting up.
-  // Interval is created once; status is read via ref to avoid teardown/recreation on every change.
-  useEffect(() => {
-    if (!servicesAutoStarted) return;
-    const interval = setInterval(() => {
-      const s = serviceStatusRef.current;
-      if (s.ollama !== 'connected' || s.comfyui !== 'connected') {
-        onRefreshServices();
-      }
-    }, 10000);
-    return () => clearInterval(interval);
-  }, [servicesAutoStarted]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const bothReady = isPro || (serviceStatus.ollama === 'connected' && serviceStatus.comfyui === 'connected');
+    if (step !== 1 || !canDraw || autoAdvancedRef.current) return;
+    const timer = setTimeout(() => { autoAdvancedRef.current = true; setStep(2); }, 800);
+    return () => clearTimeout(timer);
+  }, [step, canDraw]);
 
   function handleComplete() {
     if (!projectType || !shotDescription.trim()) return;
@@ -205,63 +169,32 @@ export default function WelcomeFlow({ serviceStatus, servicesAutoStarted = false
           {step === 1 && (
             <div className="flex flex-col gap-4 flex-1">
               <div>
-                <h2 className="text-lg font-semibold text-gray-100">Getting ready</h2>
+                <h2 className="text-lg font-semibold text-gray-100">Welcome</h2>
                 <p className="text-sm text-gray-500 mt-0.5">
-                  {servicesAutoStarted
-                    ? 'Setting up your local AI… this only happens once.'
-                    : 'Imagginary needs two services running on your machine.'}
+                  Imagginary draws for free on this computer. With Pro or Studio it draws in the cloud, and nothing has to be set up.
                 </p>
               </div>
 
-              {servicesAutoStarted ? (
-                <div className="flex flex-col items-center justify-center flex-1 gap-4 py-4">
-                  <div className="w-8 h-8 rounded-full border-2 border-imagginary-500 border-t-transparent animate-spin" />
-                  <div className="flex flex-col gap-2 w-full">
-                    <ServiceRow label="Ollama" status={serviceStatus.ollama} />
-                    <ServiceRow
-                      label="ComfyUI"
-                      status={serviceStatus.comfyui}
-                      statusText={
-                        serviceStatus.comfyui !== 'connected' && comfyuiInstallMessage
-                          ? comfyuiInstallMessage
-                          : serviceStatus.comfyui !== 'connected'
-                          ? 'Setting up ComfyUI…'
-                          : undefined
-                      }
-                    />
-                  </div>
-                  <p className="text-xs text-gray-600 text-center">
-                    Setting up your AI engine — this only happens once. Checking automatically…
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="flex flex-col gap-3 bg-gray-950 rounded-lg px-4 py-4 border border-gray-800">
-                    <ServiceRow label="Ollama" status={serviceStatus.ollama} />
-                    <ServiceRow label="ComfyUI" status={serviceStatus.comfyui} />
-                  </div>
-                  <div className="flex items-center gap-3 mt-auto">
-                    <button
-                      onClick={onRefreshServices}
-                      className="flex items-center gap-1.5 px-3 py-2 rounded text-xs text-gray-400 hover:text-gray-200 hover:bg-gray-800 transition-colors"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      Check again
-                    </button>
-                    <button
-                      onClick={() => setStep(2)}
-                      disabled={!bothReady}
-                      className="ml-auto flex items-center gap-1.5 px-4 py-2 rounded text-sm font-semibold bg-imagginary-500 hover:bg-imagginary-400 text-black transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
-                    >
-                      Continue
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                </>
+              {!canDraw && <LocalSetupBar drawing={drawing} setup={setup} />}
+              {!canDraw && setup.phase === 'off' && (
+                <button
+                  onClick={onRefreshServices}
+                  className="self-start flex items-center gap-1.5 px-3 py-2 rounded text-xs text-gray-400 hover:text-gray-200 hover:bg-gray-800 transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Check again
+                </button>
               )}
+              <button
+                onClick={() => setStep(2)}
+                className="mt-auto ml-auto flex items-center gap-1.5 px-4 py-2 rounded text-sm font-semibold bg-imagginary-500 hover:bg-imagginary-400 text-black transition-colors"
+              >
+                Continue
+                <ChevronRight className="w-4 h-4" />
+              </button>
               <div className="flex justify-center gap-4 text-xs text-gray-500">
                 <button onClick={onActivateLicense} className="underline hover:text-gray-300">I have a Pro or Studio key</button>
-                <button onClick={onDismiss} className="underline hover:text-gray-300">Set this up later</button>
+                <button onClick={onDismiss} className="underline hover:text-gray-300">Skip the introduction</button>
               </div>
             </div>
           )}
@@ -348,6 +281,7 @@ export default function WelcomeFlow({ serviceStatus, servicesAutoStarted = false
                   </p>
                 </div>
               )}
+              {!canDraw && <p className="text-xs text-gray-500">Your shot is saved now. It can be drawn as soon as this computer is ready.</p>}
               <div className="flex items-center gap-3 mt-auto">
                 <button
                   onClick={() => setStep(2)}
@@ -362,7 +296,7 @@ export default function WelcomeFlow({ serviceStatus, servicesAutoStarted = false
                   className="ml-auto flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-imagginary-500 hover:bg-imagginary-400 text-black transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
                 >
                   <Clapperboard className="w-4 h-4" />
-                  Generate My First Panel
+                  {canDraw ? 'Generate My First Panel' : 'Create My First Panel'}
                 </button>
               </div>
             </div>

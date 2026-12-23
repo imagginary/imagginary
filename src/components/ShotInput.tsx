@@ -1,6 +1,5 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { Sparkles, Loader2, AlertCircle, WifiOff, ChevronDown, ChevronUp } from 'lucide-react';
-import { ServiceStatus } from '../types';
 import { FILM_DICTIONARY } from '../data/FilmLanguageDictionary';
 
 // Options from FILM_DICTIONARY — single source of truth
@@ -22,7 +21,6 @@ interface ShotInputProps {
   onGenerate: () => void;
   onOptionsChange: (opts: ShotConstraints) => void;
   isGenerating: boolean;
-  serviceStatus: ServiceStatus;
   disabled: boolean;
   estimatedSeconds?: number | null;
   onUpgradeClick?: () => void;
@@ -64,7 +62,6 @@ export default function ShotInput({
   onGenerate,
   onOptionsChange,
   isGenerating,
-  serviceStatus,
   disabled,
   estimatedSeconds,
   onUpgradeClick,
@@ -87,9 +84,8 @@ export default function ShotInput({
 
   const constraintsSet = shotType || angle || mood;
 
-  const comfyOffline  = !isPro && (serviceStatus.comfyui === 'disconnected' || serviceStatus.comfyui === 'error');
-  const ollamaOffline = !isPro && (serviceStatus.ollama  === 'disconnected' || serviceStatus.ollama  === 'error');
-  const canGenerate   = !isGenerating && !disabled && !ollamaOffline && !comfyOffline && value.trim().length > 0;
+  // Generate also works while this computer is not ready: it keeps the shot and says why it waits.
+  const canGenerate = !isGenerating && !disabled && value.trim().length > 0;
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key === 'Enter' && canGenerate) onGenerate();
@@ -97,20 +93,6 @@ export default function ShotInput({
 
   return (
     <div className="px-6 py-4 border-t border-gray-800 bg-gray-950/80">
-      {/* Warning banners */}
-      {ollamaOffline && (
-        <div className="flex items-center gap-2 mb-3 px-3 py-2 bg-red-950/40 border border-red-800/40 rounded text-xs text-red-400">
-          <WifiOff className="w-3.5 h-3.5 shrink-0" />
-          Ollama is not running. Start Ollama to enable shot parsing.
-        </div>
-      )}
-      {comfyOffline && !ollamaOffline && (
-        <div className="flex items-center gap-2 mb-3 px-3 py-2 bg-imagginary-950/30 border border-imagginary-800/30 rounded text-xs text-imagginary-500">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-          ComfyUI is not running. Start it to draw panels on this computer, or use Pro to draw in the cloud.
-        </div>
-      )}
-
       <div className="flex gap-3">
         <input
           ref={inputRef}
@@ -118,7 +100,7 @@ export default function ShotInput({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          disabled={isGenerating || ollamaOffline}
+          disabled={isGenerating}
           placeholder="Describe a shot... e.g. A detective stands in a rain-soaked alley at midnight, low angle, film noir"
           className="flex-1 bg-gray-900 border border-gray-700 focus:border-imagginary-600 rounded-lg px-4 py-3 text-sm text-gray-200 placeholder-gray-600 outline-none transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         />
@@ -126,7 +108,7 @@ export default function ShotInput({
           onClick={onGenerate}
           disabled={!canGenerate}
           className="flex items-center gap-2 px-5 py-3 bg-imagginary-600 hover:bg-imagginary-500 disabled:bg-gray-800 disabled:text-gray-600 text-black font-semibold text-sm rounded-lg transition-colors"
-          title={ollamaOffline ? 'Ollama required' : comfyOffline ? 'ComfyUI is not running' : 'Generate panel (Enter)'}
+          title="Generate panel (Enter)"
         >
           {isGenerating ? (
             <>

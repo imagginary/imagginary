@@ -307,7 +307,7 @@ export default function ScriptReader({
                 onClick={handleParseScript}
                 disabled={!scriptText.trim() || readerState === 'parsing' || !canRead}
                 className="flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-semibold bg-imagginary-500 hover:bg-imagginary-400 text-black transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
-                title={!canRead ? 'Ollama must be running to parse scripts' : undefined}
+                title={!canRead ? 'The script reader on this computer is not ready yet' : undefined}
               >
                 {readerState === 'parsing' ? (
                   <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Parsing…</>

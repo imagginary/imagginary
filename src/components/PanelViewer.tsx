@@ -762,8 +762,8 @@ export default function PanelViewer({
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
-              <AlertCircle className="w-10 h-10 text-red-500 mb-3" />
-              <p className="text-sm text-red-400 font-medium">{progress?.message ?? 'Generation Failed'}</p>
+              <AlertCircle className={`w-10 h-10 mb-3 ${progress?.waiting ? 'text-imagginary-400' : 'text-red-500'}`} />
+              <p className={`text-sm font-medium ${progress?.waiting ? 'text-gray-200' : 'text-red-400'}`}>{progress?.message ?? 'Generation Failed'}</p>
               <p className="text-xs text-gray-500 mt-1 px-6 text-center">{progress?.error}</p>
               {progress?.errorLink && (
                 <button

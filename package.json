@@ -43,8 +43,7 @@
       "node_modules/**/*"
     ],
     "asarUnpack": [
-      "resources/**/*",
-      "public/loading.html"
+      "resources/**/*"
     ],
     "mac": {
       "category": "public.app-category.graphics-design",
