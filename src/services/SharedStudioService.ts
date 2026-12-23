@@ -6,46 +6,71 @@
 // provides a one-click path to regenerate the anon key, which invalidates
 // all existing invite links instantly.
 //
-// KNOWN LIMITATION: No handling for Supabase Realtime rate limits
-// (free tier: ~200 concurrent connections, ~100 msg/sec per channel) and
-// no schema versioning on broadcast payloads. Both are deferred until
-// real-world usage patterns or a breaking schema change make them necessary.
+// Nothing is stored on Supabase either: the project and its pictures always come from
+// a teammate who has the project open. Limits of the free plan that matter here: 256 KB
+// a message and 100 messages a second, counting every receiver (see SharedSession).
 
 import { createClient, RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import { Project } from '../types';
 import { settingsService } from './SettingsService';
+import { SharedSession } from './SharedSession';
 
 export type SharedStudioEvent =
-  | { type: 'project_update'; project: Project; userId: string }
+  | { type: 'loaded' }
   | { type: 'user_joined'; userId: string; userName: string }
   | { type: 'user_left'; userId: string }
-  | { type: 'cursor'; userId: string; userName: string; panelId: string | null; x: number; y: number }
-  | { type: 'request_state'; userId: string }
-  | { type: 'state_response'; userId: string; targetUserId: string; project: Project };
+  | { type: 'cursor'; userId: string; userName: string; panelId: string | null; x: number; y: number };
 
 export type SharedStudioConnectionStatus = 'connected' | 'disconnected' | 'reconnecting';
+
+/** What the session needs from the app. */
+export interface SharedStudioHost {
+  onEvent: (event: SharedStudioEvent) => void;
+  getProject: () => Project;
+  setProject: (change: (project: Project) => Project) => void;
+}
+
+const SESSION_EVENTS = ['hello', 'parts', 'want', 'piece'];
+const RECONNECT_MS = 3000;
+
+async function drawn(picture: string, type: string, quality?: number): Promise<string> {
+  const image = new Image();
+  image.src = picture;
+  await image.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  canvas.getContext('2d')!.drawImage(image, 0, 0);
+  return canvas.toDataURL(type, quality);
+}
+
+/** About a sixth of the size, in the same resolution, with no difference one can see. */
+const pack = (picture: string) => drawn(picture, 'image/webp', 0.92);
+
+/** Back to PNG, like every other picture in the app, and saved on this computer. */
+async function unpack(picture: string): Promise<{ data: string; path: string | null }> {
+  const data = await drawn(picture, 'image/png');
+  const name = `shared_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.png`;
+  const saved = await window.electronAPI?.saveImage?.(data.slice(data.indexOf(',') + 1), name);
+  return { data, path: saved?.success ? saved.filePath ?? null : null };
+}
 
 class SharedStudioService {
   private client: SupabaseClient | null = null;
   private cachedCredentials: { url: string; key: string } | null = null;
   private channel: RealtimeChannel | null = null;
+  private session: SharedSession | null = null;
+  private host: SharedStudioHost | null = null;
+  private projectId: string | null = null;
+  private retry: ReturnType<typeof setTimeout> | null = null;
   private userId: string = `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   private userName: string = 'Anonymous';
-  private projectId: string | null = null;
-  private onEventCallback: ((event: SharedStudioEvent) => void) | null = null;
   private connectionStatus: SharedStudioConnectionStatus = 'disconnected';
   private onConnectionStatusChange?: (status: SharedStudioConnectionStatus) => void;
-  // Stored for reconnect — set on joinProject, cleared on leaveProject
-  private _reconnectProjectId: string | null = null;
-  private _reconnectGetCurrentProject: (() => Project | null) | null = null;
 
   isConfigured(): boolean {
     const s = settingsService.get();
     return !!(s.supabaseUrl && s.supabaseAnonKey);
-  }
-
-  isConnected(): boolean {
-    return this.channel !== null;
   }
 
   setUserName(name: string): void {
@@ -60,21 +85,10 @@ class SharedStudioService {
     return this.connectionStatus;
   }
 
-  private async attemptReconnect(): Promise<void> {
-    if (!this._reconnectProjectId || !this.onEventCallback) return;
-    if (this.connectionStatus === 'connected') return;
-    this.connectionStatus = 'reconnecting';
-    this.onConnectionStatusChange?.('reconnecting');
-    try {
-      // leaveProject clears reconnect fields — snapshot before calling
-      const projectId = this._reconnectProjectId;
-      const getCurrentProject = this._reconnectGetCurrentProject;
-      const onEvent = this.onEventCallback;
-      await this.leaveProject();
-      await this.joinProject(projectId, onEvent, getCurrentProject ?? (() => null));
-    } catch {
-      setTimeout(() => this.attemptReconnect(), 8000);
-    }
+  private setStatus(status: SharedStudioConnectionStatus): void {
+    if (this.connectionStatus === status) return;
+    this.connectionStatus = status;
+    this.onConnectionStatusChange?.(status);
   }
 
   private getClient(): SupabaseClient | null {
@@ -94,177 +108,112 @@ class SharedStudioService {
   }
 
   /**
-   * Pictures, clips and voices stay on the computer that made them: they do not fit in
-   * a broadcast message (32 KB on Supabase's free plan), and a file path means nothing on
-   * another computer. Only the script, prompts and layout are shared.
+   * Opens a project for the team, or joins one. With `load`, the team's project replaces the
+   * one that is open here as soon as a teammate has sent it ("loaded" event).
    */
-  private stripMedia(project: Project): Project {
-    return {
-      ...project,
-      filePath: null,
-      panels: project.panels.map((panel) => ({
-        ...panel,
-        generatedImageData: null, generatedImagePath: null,
-        motionClipData: null, motionClipPath: null,
-        poseClipData: null, poseClipPath: null,
-        lipSyncData: null, lipSyncPath: null,
-        voicePath: null,
-        editHistory: [], revisions: [],
-      })),
-    };
-  }
-
-  async joinProject(
-    projectId: string,
-    onEvent: (event: SharedStudioEvent) => void,
-    getCurrentProject: () => Project | null = () => null,
-  ): Promise<boolean> {
-    const client = this.getClient();
-    if (!client) return false;
-
-    // Leave existing channel first
+  async joinProject(projectId: string, host: SharedStudioHost, { load = false } = {}): Promise<boolean> {
+    if (!this.getClient()) return false;
     await this.leaveProject();
-
     this.projectId = projectId;
-    this.onEventCallback = onEvent;
+    this.host = host;
+    this.session = new SharedSession(this.userId, projectId, {
+      send: (event, payload) => this.send(event, payload),
+      peers: () => Math.max(1, Object.keys(this.channel?.presenceState() ?? {}).length - 1),
+      getProject: host.getProject,
+      setProject: host.setProject,
+      onLoaded: () => host.onEvent({ type: 'loaded' }),
+      pack,
+      unpack,
+    }, { load });
+    return this.connect();
+  }
 
-    this.channel = client.channel(`project:${projectId}`, {
-      config: { broadcast: { self: false } },
+  /** Resolves to false when the first attempt failed. It keeps trying in the background. */
+  private connect(): Promise<boolean> {
+    const client = this.getClient();
+    if (!client || !this.projectId || !this.session) return Promise.resolve(false);
+    const { session, host } = this;
+    const channel = client.channel(`project:${this.projectId}`, { config: { broadcast: { self: false } } });
+    this.channel = channel;
+
+    for (const event of SESSION_EVENTS) {
+      channel.on('broadcast', { event }, ({ payload }) => session.receive(event, payload ?? {}));
+    }
+    channel.on('broadcast', { event: 'cursor' }, ({ payload }) => {
+      host?.onEvent({ type: 'cursor', userId: payload.userId, userName: payload.userName, panelId: payload.panelId, x: payload.x, y: payload.y });
+    });
+    channel.on('presence', { event: 'join' }, ({ newPresences }) => {
+      for (const p of newPresences as unknown as Array<{ userId: string; userName: string }>) {
+        if (p.userId === this.userId) continue;
+        host?.onEvent({ type: 'user_joined', userId: p.userId, userName: p.userName });
+        session.peerJoined();
+      }
+    });
+    channel.on('presence', { event: 'leave' }, ({ leftPresences }) => {
+      for (const p of leftPresences as unknown as Array<{ userId: string }>) host?.onEvent({ type: 'user_left', userId: p.userId });
     });
 
-    this.channel.on('broadcast', { event: 'project_update' }, ({ payload }) => {
-      onEvent({
-        type: 'project_update',
-        project: payload.project as Project,
-        userId: payload.userId as string,
-      });
-    });
-
-    this.channel.on('broadcast', { event: 'cursor' }, ({ payload }) => {
-      onEvent({
-        type: 'cursor',
-        userId: payload.userId as string,
-        userName: payload.userName as string,
-        panelId: payload.panelId as string | null,
-        x: payload.x as number,
-        y: payload.y as number,
-      });
-    });
-
-    // When another user asks for current state, respond with the live project.
-    // getCurrentProject() is called at request time (not at join time) so late
-    // joiners always receive the current state, not a snapshot frozen at session start.
-    this.channel.on('broadcast', { event: 'request_state' }, ({ payload }) => {
-      if (payload.userId === this.userId) return; // ignore our own broadcast
-      const liveProject = getCurrentProject();
-      if (!liveProject) return;
-      this.channel?.send({
-        type: 'broadcast',
-        event: 'state_response',
-        payload: {
-          type: 'state_response',
-          userId: this.userId,
-          targetUserId: payload.userId,
-          project: this.stripMedia(liveProject),
-        },
-      });
-    });
-
-    this.channel.on('broadcast', { event: 'state_response' }, ({ payload }) => {
-      onEvent({
-        type: 'state_response',
-        userId: payload.userId as string,
-        targetUserId: payload.targetUserId as string,
-        project: payload.project as Project,
-      });
-    });
-
-    this.channel.on('presence', { event: 'join' }, ({ newPresences }) => {
-      (newPresences as unknown as Array<{ userId: string; userName: string }>).forEach((p) => {
-        if (p.userId !== this.userId) {
-          onEvent({ type: 'user_joined', userId: p.userId, userName: p.userName });
-        }
-      });
-    });
-
-    this.channel.on('presence', { event: 'leave' }, ({ leftPresences }) => {
-      (leftPresences as unknown as Array<{ userId: string }>).forEach((p) => {
-        onEvent({ type: 'user_left', userId: p.userId });
-      });
-    });
-
-    // Store for reconnect before the async subscribe resolves.
-    // We store the getter (not a snapshot) so reconnects always send live project state.
-    this._reconnectProjectId = projectId;
-    this._reconnectGetCurrentProject = getCurrentProject;
-
-    await new Promise<void>((resolve) => {
-      let resolved = false;
-      this.channel!.subscribe(async (status) => {
+    return new Promise((resolve) => {
+      channel.subscribe((status) => {
+        if (this.channel !== channel) return; // an older connection
         if (status === 'SUBSCRIBED') {
-          this.connectionStatus = 'connected';
-          this.onConnectionStatusChange?.('connected');
-          await this.channel!.track({
-            userId: this.userId,
-            userName: this.userName,
-            joinedAt: Date.now(),
-          });
-          if (!resolved) { resolved = true; resolve(); }
-        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          this.connectionStatus = 'disconnected';
-          this.onConnectionStatusChange?.('disconnected');
-          if (!resolved) { resolved = true; resolve(); }
-          setTimeout(() => this.attemptReconnect(), 3000);
-        } else if (status === 'CLOSED') {
-          this.connectionStatus = 'disconnected';
-          this.onConnectionStatusChange?.('disconnected');
+          this.setStatus('connected');
+          void channel.track({ userId: this.userId, userName: this.userName, joinedAt: Date.now() });
+          session.start();
+          resolve(true);
+        } else {
+          this.setStatus('reconnecting');
+          this.reconnect();
+          resolve(false);
         }
       });
     });
-
-    // Ask existing collaborators for current project state
-    await this.channel.send({
-      type: 'broadcast',
-      event: 'request_state',
-      payload: { type: 'request_state', userId: this.userId },
-    });
-
-    return true;
   }
 
-  async broadcastProjectUpdate(project: Project): Promise<void> {
-    if (!this.channel) return;
-    await this.channel.send({
-      type: 'broadcast',
-      event: 'project_update',
-      payload: { project: this.stripMedia(project), userId: this.userId },
-    });
+  private reconnect(): void {
+    if (this.retry) return;
+    this.retry = setTimeout(async () => {
+      this.retry = null;
+      const old = this.channel;
+      this.channel = null;
+      if (old) await this.client?.removeChannel(old).catch(() => {});
+      if (this.session) void this.connect();
+    }, RECONNECT_MS);
   }
+
+  /** Without a connection nothing is sent: after it is back, both sides compare what they have. */
+  private send(event: string, payload: Record<string, unknown>): void {
+    if (this.connectionStatus === 'connected') void this.channel?.send({ type: 'broadcast', event, payload });
+  }
+
+  /** Tells the team what is different now. */
+  projectChanged(): void { this.session?.changed(); }
 
   broadcastCursor(panelId: string | null, x: number, y: number): void {
-    if (!this.channel) return;
-    this.channel.send({
-      type: 'broadcast',
-      event: 'cursor',
-      payload: { userId: this.userId, userName: this.userName, panelId, x, y },
-    });
+    this.send('cursor', { userId: this.userId, userName: this.userName, panelId, x, y });
   }
 
   isInSession(): boolean {
-    return this.channel !== null;
+    return this.session !== null;
+  }
+
+  /** Joined by link, and no teammate has sent the project yet. */
+  isLoading(): boolean {
+    return !!this.session?.isLoading;
   }
 
   async leaveProject(): Promise<void> {
-    if (this.channel) {
-      await this.channel.untrack();
-      await this.channel.unsubscribe();
-      this.channel = null;
-    }
+    const channel = this.channel;
+    this.session?.changed(); // the last words
+    this.session?.close();
+    this.session = null;
+    this.channel = null;
+    this.host = null;
     this.projectId = null;
-    this.onEventCallback = null;
-    this._reconnectProjectId = null;
-    this._reconnectGetCurrentProject = null;
-    this.connectionStatus = 'disconnected';
+    if (this.retry) clearTimeout(this.retry);
+    this.retry = null;
+    this.setStatus('disconnected');
+    if (channel) await this.client?.removeChannel(channel).catch(() => {});
   }
 
   getUserId(): string { return this.userId; }

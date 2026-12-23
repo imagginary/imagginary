@@ -687,8 +687,8 @@ export default function PanelViewer({
           {panel && !panel.generatedImageData && !isGenerating && !hasError && (
             <div className="absolute inset-0 flex flex-col items-center justify-center text-gray-700">
               <ImageOff className="w-12 h-12 mb-3" />
-              <p className="text-sm">No image generated yet</p>
-              <p className="text-xs mt-1 text-gray-800">Describe the shot below and click Generate</p>
+              <p className="text-sm">{panel.sharedPicture?.missing ? 'This picture has not arrived yet' : 'No image generated yet'}</p>
+              <p className="text-xs mt-1 text-gray-800">{panel.sharedPicture?.missing ? 'It comes from a teammate who has the project open' : 'Describe the shot below and click Generate'}</p>
             </div>
           )}
 

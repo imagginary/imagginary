@@ -3,13 +3,15 @@ import { X } from 'lucide-react';
 import { settingsService } from '../services/SettingsService';
 
 interface Props {
+  /** Opened from a teammate's invite: the address of their Supabase project. */
+  inviteUrl?: string;
   onClose: () => void;
   onConfigured: () => void;
 }
 
-export default function SharedStudioOnboarding({ onClose, onConfigured }: Props) {
-  const [url, setUrl] = useState(settingsService.getKey('supabaseUrl'));
-  const [anonKey, setAnonKey] = useState(settingsService.getKey('supabaseAnonKey'));
+export default function SharedStudioOnboarding({ inviteUrl, onClose, onConfigured }: Props) {
+  const [url, setUrl] = useState(inviteUrl || settingsService.getKey('supabaseUrl'));
+  const [anonKey, setAnonKey] = useState(inviteUrl && inviteUrl !== settingsService.getKey('supabaseUrl') ? '' : settingsService.getKey('supabaseAnonKey'));
   const [saved, setSaved] = useState(false);
 
   function handleSave() {
@@ -47,9 +49,12 @@ export default function SharedStudioOnboarding({ onClose, onConfigured }: Props)
 
         <div className="px-5 py-5 space-y-5">
           <p className="text-[11px] text-gray-400 leading-relaxed">
-            Shared Studio uses Supabase for real-time collaboration — it's free and takes about 2 minutes to set up.
+            {inviteUrl === undefined
+              ? "Shared Studio uses Supabase for real-time collaboration — it's free and takes about 2 minutes to set up."
+              : 'To join, you need the anon key of the team\'s Supabase project. Ask the person who invited you, and paste it below. You only do this once.'}
           </p>
 
+          {inviteUrl === undefined && (<>
           <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 mt-3">
             <p className="text-amber-400 text-xs font-medium mb-1">
               Treat this link like a shared document link
@@ -81,6 +86,7 @@ export default function SharedStudioOnboarding({ onClose, onConfigured }: Props)
               <span>Paste them below and click Save.</span>
             </li>
           </ol>
+          </>)}
 
           <div className="space-y-3">
             <div className="space-y-1.5">

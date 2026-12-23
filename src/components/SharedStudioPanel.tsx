@@ -8,9 +8,9 @@ interface SessionUser {
 }
 
 interface Props {
-  projectId: string;
   users: SessionUser[];
   connectionStatus: SharedStudioConnectionStatus;
+  missingPictures: number;
   onInvite: () => void;
   onLeave: () => void;
 }
@@ -37,7 +37,7 @@ function UserAvatar({ name }: { name: string }) {
   );
 }
 
-export default function SharedStudioPanel({ projectId, users, connectionStatus, onInvite, onLeave }: Props) {
+export default function SharedStudioPanel({ users, connectionStatus, missingPictures, onInvite, onLeave }: Props) {
   const myId = sharedStudioService.getUserId();
   const others = users.filter((u) => u.userId !== myId);
   const shown = others.slice(0, 5);
@@ -94,6 +94,12 @@ export default function SharedStudioPanel({ projectId, users, connectionStatus, 
       {others.length > 0 && (
         <span className="text-[10px] text-green-700">
           {others.length} teammate{others.length !== 1 ? 's' : ''} online
+        </span>
+      )}
+
+      {missingPictures > 0 && (
+        <span className="text-[10px] text-green-600">
+          {others.length ? 'Getting' : 'Waiting for'} {missingPictures} picture{missingPictures !== 1 ? 's' : ''}{others.length ? '…' : ' from a teammate'}
         </span>
       )}
 

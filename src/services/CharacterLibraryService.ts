@@ -86,7 +86,7 @@ export class CharacterLibraryService {
   update(id: string, updates: Partial<Character>): Character | null {
     const existing = this.characters.get(id);
     if (!existing) return null;
-    const updated = { ...existing, ...updates };
+    const updated = { ...existing, ...updates, updatedAt: Date.now() };
     this.characters.set(id, updated);
     return updated;
   }
