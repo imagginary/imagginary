@@ -152,14 +152,15 @@ jobs:
 
       - name: Download ffmpeg (arm64)
         run: |
-          curl -fsSL "https://evermeet.cx/ffmpeg/getrelease/ffmpeg/zip" -o /tmp/ffmpeg-mac.zip
-          unzip -o /tmp/ffmpeg-mac.zip -d resources/bin/
-          mv resources/bin/ffmpeg resources/bin/ffmpeg-mac
-          chmod +x resources/bin/ffmpeg-mac
-          curl -fsSL "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip" -o /tmp/ffprobe-mac.zip
-          unzip -o /tmp/ffprobe-mac.zip -d resources/bin/
-          mv resources/bin/ffprobe resources/bin/ffprobe-mac
-          chmod +x resources/bin/ffprobe-mac
+          # A fixed release, checked against its checksum. To update: change the tag and both checksums.
+          BASE=https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
+          curl -fsSL "$BASE/ffmpeg-darwin-arm64.gz"  -o /tmp/ffmpeg.gz
+          curl -fsSL "$BASE/ffprobe-darwin-arm64.gz" -o /tmp/ffprobe.gz
+          echo "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa  /tmp/ffmpeg.gz"  | shasum -a 256 -c -
+          echo "d986a8ec7b030899fe66a8a288ed809a3543338705a3ce178cfb85869c5d80be  /tmp/ffprobe.gz" | shasum -a 256 -c -
+          gunzip -c /tmp/ffmpeg.gz  > resources/bin/ffmpeg-mac
+          gunzip -c /tmp/ffprobe.gz > resources/bin/ffprobe-mac
+          chmod +x resources/bin/ffmpeg-mac resources/bin/ffprobe-mac
 
       - name: Install Apple certificate
         env:
@@ -231,7 +232,7 @@ jobs:
 
       - name: Clean up keychain
         if: always()
-        run: security delete-keychain $RUNNER_TEMP/app-signing.keychain-db
+        run: security delete-keychain $RUNNER_TEMP/app-signing.keychain-db || true # not there if an earlier step failed
 
   build-linux:
     name: Build (Linux)
