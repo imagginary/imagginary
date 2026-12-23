@@ -39,7 +39,8 @@ export type PoseCategory =
   | 'combat'
   | 'expressive'
   | 'ground'
-  | 'cinematic';
+  | 'cinematic'
+  | 'duo';
 
 export interface PoseTemplate {
   id: string;
@@ -48,6 +49,8 @@ export interface PoseTemplate {
   category: PoseCategory;
   /** Static reference keyframe — shown in the browser grid. */
   keyframe: PoseKeyframe;
+  /** The second person, on the right, in poses with two people. */
+  partner?: PoseKeyframe;
   /** Optional multi-keyframe animation sequence (for timeline preview). */
   sequence?: PoseKeyframe[];
   /** Tags for search. */
@@ -870,7 +873,384 @@ export const POSE_VOCABULARY: PoseTemplate[] = [
       [0.45, 0.92], [0.58, 0.92],
     )},
   },
+
+  // ── TWO PEOPLE ────────────────────────────────────────────────────────────
+  // The left person first, then the right one. {a} is the first person, {b} the second.
+  {
+    id: 'duo-handshake',
+    name: 'Handshake',
+    category: 'duo',
+    description: 'The two people stand face to face and shake hands.',
+    tags: ['two people', 'handshake', 'meet', 'deal', 'greeting'],
+    keyframe: { joints: j(
+      [0.362, 0.14],
+      [0.352, 0.122], null,
+      [0.313, 0.132], null,
+      [0.319, 0.25], [0.351, 0.25],
+      [0.388, 0.37], [0.343, 0.39],
+      [0.486, 0.39], [0.328, 0.51],
+      [0.316, 0.53], [0.34, 0.53],
+      [0.313, 0.72], [0.358, 0.72],
+      [0.298, 0.92], [0.358, 0.92],
+    )},
+    partner: { joints: j(
+      [0.64, 0.13],
+      null, [0.649, 0.112],
+      null, [0.688, 0.122],
+      [0.651, 0.24], [0.682, 0.24],
+      [0.613, 0.36], [0.681, 0.39],
+      [0.516, 0.39], [0.688, 0.51],
+      [0.662, 0.53], [0.686, 0.53],
+      [0.643, 0.72], [0.688, 0.72],
+      [0.643, 0.92], [0.703, 0.92],
+    )},
+  },
+  {
+    id: 'duo-hug',
+    name: 'Hug',
+    category: 'duo',
+    description: 'The two people hug each other tightly.',
+    tags: ['two people', 'hug', 'embrace', 'love', 'reunion', 'comfort'],
+    keyframe: { joints: j(
+      [0.489, 0.14],
+      [0.48, 0.122], null,
+      [0.441, 0.132], null,
+      [0.439, 0.25], [0.471, 0.25],
+      [0.516, 0.35], [0.508, 0.30],
+      [0.598, 0.31], [0.583, 0.26],
+      [0.432, 0.53], [0.456, 0.53],
+      [0.433, 0.72], [0.463, 0.72],
+      [0.426, 0.92], [0.463, 0.92],
+    )},
+    partner: { joints: j(
+      [0.519, 0.16],
+      null, [0.529, 0.142],
+      null, [0.568, 0.152],
+      [0.538, 0.26], [0.57, 0.26],
+      [0.508, 0.33], [0.501, 0.39],
+      [0.433, 0.30], [0.418, 0.38],
+      [0.553, 0.54], [0.577, 0.54],
+      [0.546, 0.73], [0.576, 0.73],
+      [0.546, 0.92], [0.583, 0.92],
+    )},
+  },
+  {
+    id: 'duo-walk',
+    name: 'Walking Together',
+    category: 'duo',
+    description: 'The two people walk side by side towards the camera, a step apart, arms swinging at their own sides.',
+    tags: ['two people', 'walk', 'side by side', 'friends', 'partners'],
+    keyframe: { joints: j(
+      [0.358, 0.14],
+      [0.342, 0.122], [0.375, 0.122],
+      [0.324, 0.13], [0.392, 0.13],
+      [0.302, 0.25], [0.414, 0.25],
+      [0.279, 0.38], [0.433, 0.38],
+      [0.291, 0.50], [0.414, 0.48],
+      [0.324, 0.53], [0.392, 0.53],
+      [0.324, 0.73], [0.396, 0.71],
+      [0.324, 0.93], [0.392, 0.86],
+    )},
+    partner: { joints: j(
+      [0.643, 0.14],
+      [0.627, 0.122], [0.66, 0.122],
+      [0.61, 0.13], [0.677, 0.13],
+      [0.587, 0.25], [0.70, 0.25],
+      [0.565, 0.38], [0.718, 0.38],
+      [0.576, 0.50], [0.70, 0.48],
+      [0.61, 0.53], [0.677, 0.53],
+      [0.61, 0.73], [0.681, 0.71],
+      [0.61, 0.93], [0.677, 0.86],
+    )},
+  },
+  {
+    id: 'duo-back-to-back',
+    name: 'Back to Back',
+    category: 'duo',
+    description: 'The two people stand back to back with crossed arms, one looks left and one looks right.',
+    tags: ['two people', 'back to back', 'rivals', 'team', 'poster'],
+    keyframe: { joints: j(
+      [0.402, 0.14],
+      null, [0.412, 0.122],
+      null, [0.451, 0.132],
+      [0.424, 0.25], [0.456, 0.25],
+      [0.402, 0.385], [0.428, 0.385],
+      [0.379, 0.35], [0.361, 0.345],
+      [0.435, 0.53], [0.46, 0.53],
+      [0.409, 0.71], [0.443, 0.72],
+      [0.379, 0.92], [0.435, 0.92],
+    )},
+    partner: { joints: j(
+      [0.598, 0.14],
+      [0.588, 0.122], null,
+      [0.549, 0.132], null,
+      [0.544, 0.25], [0.576, 0.25],
+      [0.572, 0.385], [0.598, 0.385],
+      [0.639, 0.345], [0.621, 0.35],
+      [0.54, 0.53], [0.565, 0.53],
+      [0.557, 0.72], [0.591, 0.71],
+      [0.565, 0.92], [0.621, 0.92],
+    )},
+  },
+  {
+    id: 'duo-table',
+    name: 'At a Table',
+    category: 'duo',
+    description: 'The two people sit across from each other at a small table, forearms on the table.',
+    tags: ['two people', 'table', 'sit', 'talk', 'dinner', 'interrogation', 'meeting'],
+    keyframe: { joints: j(
+      [0.28, 0.30],
+      [0.27, 0.282], null,
+      [0.231, 0.292], null,
+      [0.229, 0.41], [0.261, 0.41],
+      [0.298, 0.53], [0.306, 0.51],
+      [0.381, 0.52], [0.392, 0.49],
+      [0.214, 0.68], [0.238, 0.68],
+      [0.351, 0.69], [0.358, 0.68],
+      [0.343, 0.90], [0.373, 0.89],
+    )},
+    partner: { joints: j(
+      [0.72, 0.30],
+      null, [0.73, 0.282],
+      null, [0.769, 0.292],
+      [0.739, 0.41], [0.771, 0.41],
+      [0.694, 0.51], [0.702, 0.53],
+      [0.608, 0.49], [0.619, 0.52],
+      [0.762, 0.68], [0.786, 0.68],
+      [0.642, 0.68], [0.649, 0.69],
+      [0.627, 0.89], [0.657, 0.90],
+    )},
+  },
+  {
+    id: 'duo-dance',
+    name: 'Dancing',
+    category: 'duo',
+    description: 'The two people dance close together, one hand on the waist, their other hands joined and raised.',
+    tags: ['two people', 'dance', 'waltz', 'party', 'romance'],
+    keyframe: { joints: j(
+      [0.46, 0.14],
+      [0.45, 0.122], null,
+      [0.411, 0.132], null,
+      [0.417, 0.25], [0.448, 0.25],
+      [0.486, 0.38], [0.493, 0.20],
+      [0.568, 0.43], [0.508, 0.09],
+      [0.409, 0.53], [0.433, 0.53],
+      [0.403, 0.72], [0.456, 0.72],
+      [0.373, 0.92], [0.471, 0.92],
+    )},
+    partner: { joints: j(
+      [0.542, 0.16],
+      null, [0.552, 0.142],
+      null, [0.591, 0.152],
+      [0.561, 0.27], [0.592, 0.27],
+      [0.546, 0.21], [0.523, 0.35],
+      [0.512, 0.10], [0.456, 0.27],
+      [0.576, 0.54], [0.60, 0.54],
+      [0.568, 0.73], [0.613, 0.73],
+      [0.553, 0.92], [0.651, 0.92],
+    )},
+  },
+  {
+    id: 'duo-punch',
+    name: 'Punch',
+    category: 'duo',
+    description: '{a} punches {b} in the face. {b} staggers back.',
+    tags: ['two people', 'punch', 'hit', 'fight', 'combat', 'brawl'],
+    keyframe: { joints: j(
+      [0.399, 0.17],
+      [0.39, 0.152], null,
+      [0.351, 0.162], null,
+      [0.342, 0.28], [0.373, 0.28],
+      [0.456, 0.27], [0.411, 0.40],
+      [0.561, 0.235], [0.433, 0.29],
+      [0.282, 0.55], [0.306, 0.55],
+      [0.238, 0.73], [0.373, 0.71],
+      [0.171, 0.92], [0.388, 0.92],
+    )},
+    partner: { joints: j(
+      [0.61, 0.19],
+      null, [0.619, 0.172],
+      null, [0.658, 0.182],
+      [0.643, 0.29], [0.675, 0.29],
+      [0.598, 0.41], [0.748, 0.37],
+      [0.546, 0.49], [0.816, 0.28],
+      [0.643, 0.56], [0.667, 0.56],
+      [0.621, 0.75], [0.733, 0.73],
+      [0.606, 0.94], [0.801, 0.91],
+    )},
+  },
+  {
+    id: 'duo-argument',
+    name: 'Argument',
+    category: 'duo',
+    description: '{a} leans in, shouts and points at {b}. {b} holds up both open palms, apart, to calm things down.',
+    tags: ['two people', 'argue', 'shout', 'accuse', 'conflict', 'angry'],
+    keyframe: { joints: j(
+      [0.429, 0.15],
+      [0.42, 0.132], null,
+      [0.381, 0.142], null,
+      [0.364, 0.26], [0.396, 0.26],
+      [0.463, 0.31], [0.336, 0.39],
+      [0.561, 0.29], [0.366, 0.50],
+      [0.327, 0.54], [0.351, 0.54],
+      [0.313, 0.73], [0.373, 0.72],
+      [0.268, 0.92], [0.388, 0.92],
+    )},
+    partner: { joints: j(
+      [0.662, 0.14],
+      null, [0.672, 0.122],
+      null, [0.711, 0.132],
+      [0.681, 0.25], [0.712, 0.25],
+      [0.651, 0.36], [0.673, 0.38],
+      [0.606, 0.25], [0.621, 0.28],
+      [0.681, 0.53], [0.705, 0.53],
+      [0.673, 0.72], [0.711, 0.72],
+      [0.666, 0.92], [0.733, 0.92],
+    )},
+  },
+  {
+    id: 'duo-gunpoint',
+    name: 'At Gunpoint',
+    category: 'duo',
+    description: '{a} aims a pistol straight at {b} with both hands. {b} surrenders, hands up.',
+    tags: ['two people', 'gun', 'threat', 'robbery', 'hands up', 'standoff'],
+    keyframe: { joints: j(
+      [0.309, 0.14],
+      [0.30, 0.122], null,
+      [0.261, 0.132], null,
+      [0.259, 0.25], [0.291, 0.25],
+      [0.358, 0.26], [0.366, 0.30],
+      [0.456, 0.24], [0.452, 0.25],
+      [0.252, 0.53], [0.276, 0.53],
+      [0.238, 0.72], [0.298, 0.72],
+      [0.201, 0.92], [0.313, 0.92],
+    )},
+    partner: { joints: j(
+      [0.692, 0.18],
+      null, [0.702, 0.162],
+      null, [0.741, 0.172],
+      [0.711, 0.29], [0.742, 0.29],
+      [0.666, 0.22], [0.786, 0.20],
+      [0.673, 0.09], [0.771, 0.08],
+      [0.726, 0.56], [0.75, 0.56],
+      [0.718, 0.74], [0.748, 0.74],
+      [0.711, 0.93], [0.763, 0.93],
+    )},
+  },
+  {
+    id: 'duo-proposal',
+    name: 'Proposal',
+    category: 'duo',
+    description: '{a} kneels on one knee and holds out a small open ring box to {b}. {b} covers their mouth in surprise.',
+    tags: ['two people', 'propose', 'marriage', 'ring', 'kneel', 'romance'],
+    keyframe: { joints: j(
+      [0.37, 0.38],
+      [0.36, 0.362], null,
+      [0.321, 0.372], null,
+      [0.319, 0.49], [0.351, 0.49],
+      [0.388, 0.60], [0.388, 0.58],
+      [0.478, 0.55], [0.486, 0.53],
+      [0.297, 0.75], [0.321, 0.75],
+      [0.298, 0.92], [0.418, 0.74],
+      [0.186, 0.93], [0.418, 0.93],
+    )},
+    partner: { joints: j(
+      [0.602, 0.14],
+      null, [0.612, 0.122],
+      null, [0.651, 0.132],
+      [0.621, 0.25], [0.652, 0.25],
+      [0.591, 0.38], [0.621, 0.39],
+      [0.531, 0.48], [0.606, 0.23],
+      [0.636, 0.53], [0.66, 0.53],
+      [0.628, 0.72], [0.658, 0.72],
+      [0.621, 0.92], [0.666, 0.92],
+    )},
+  },
+  {
+    id: 'duo-help-up',
+    name: 'Helping Up',
+    category: 'duo',
+    description: '{a} bends down and pulls {b} up from the ground by the hand.',
+    tags: ['two people', 'help', 'rescue', 'pull up', 'ground', 'support'],
+    keyframe: { joints: j(
+      [0.46, 0.28],
+      [0.45, 0.262], null,
+      [0.411, 0.272], null,
+      [0.379, 0.36], [0.411, 0.36],
+      [0.448, 0.47], [0.381, 0.49],
+      [0.531, 0.56], [0.366, 0.61],
+      [0.274, 0.55], [0.298, 0.55],
+      [0.298, 0.74], [0.358, 0.73],
+      [0.253, 0.93], [0.358, 0.93],
+    )},
+    partner: { joints: j(
+      [0.647, 0.53],
+      null, [0.657, 0.512],
+      null, [0.696, 0.522],
+      [0.673, 0.64], [0.705, 0.64],
+      [0.763, 0.76], [0.621, 0.66],
+      [0.808, 0.90], [0.546, 0.57],
+      [0.718, 0.87], [0.742, 0.87],
+      [0.583, 0.79], [0.606, 0.72],
+      [0.508, 0.93], [0.568, 0.92],
+    )},
+  },
+  {
+    id: 'duo-support',
+    name: 'Supporting a Wounded Friend',
+    category: 'duo',
+    description: '{b} is hurt, limps and has one arm over the shoulders of {a}, who holds them up. Both are on their feet.',
+    tags: ['two people', 'wounded', 'injured', 'help', 'limp', 'rescue', 'war'],
+    keyframe: { joints: j(
+      [0.418, 0.14],
+      [0.402, 0.122], [0.435, 0.122],
+      [0.384, 0.13], [0.452, 0.13],
+      [0.362, 0.25], [0.474, 0.25],
+      [0.336, 0.37], [0.538, 0.37],
+      [0.358, 0.28], [0.613, 0.45],
+      [0.384, 0.53], [0.452, 0.53],
+      [0.373, 0.73], [0.463, 0.71],
+      [0.366, 0.93], [0.471, 0.88],
+    )},
+    partner: { joints: j(
+      [0.546, 0.22],
+      [0.529, 0.202], [0.562, 0.202],
+      [0.512, 0.21], [0.58, 0.21],
+      [0.512, 0.31], [0.613, 0.33],
+      [0.448, 0.24], [0.651, 0.45],
+      [0.369, 0.29], [0.583, 0.52],
+      [0.538, 0.58], [0.602, 0.59],
+      [0.531, 0.75], [0.621, 0.75],
+      [0.523, 0.93], [0.658, 0.89],
+    )},
+  },
 ];
+
+/** The people of a pose, from left to right. `swapped` mirrors the pose, so that the other person does it. */
+export function poseFigures(template: PoseTemplate, swapped = false): PoseKeyframe[] {
+  if (!template.partner) return [template.keyframe];
+  if (!swapped) return [template.keyframe, template.partner];
+  // In a mirror, left and right change places: joints 1 and 2, 3 and 4, and so on.
+  const mirror = ({ joints }: PoseKeyframe): PoseKeyframe => ({
+    joints: joints.map((_, i) => {
+      const from = joints[i === 0 ? 0 : i % 2 ? i + 1 : i - 1];
+      return from && { x: 1 - from.x, y: from.y };
+    }),
+  });
+  return [mirror(template.partner), mirror(template.keyframe)];
+}
+
+/** What the pose shows, in words. In poses with two people it says who does what. */
+export function describePose(template: PoseTemplate, swapped = false): string {
+  const [a, b] = swapped ? ['right', 'left'] : ['left', 'right'];
+  return template.description
+    .replace(/\{a\}/g, `the person on the ${a}`)
+    .replace(/\{b\}/g, `the person on the ${b}`)
+    .replace(/(^|\. )the person/g, '$1The person');
+}
+
+/** Whether the two people do different things, so that they can swap roles. */
+export const hasRoles = (template: PoseTemplate): boolean => template.description.includes('{a}');
 
 /** Find poses matching a text query. Returns at most `limit` results. */
 export function searchPoses(query: string, limit = 12): PoseTemplate[] {

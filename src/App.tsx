@@ -1156,6 +1156,7 @@ export default function App() {
   async function handleGeneratePoseAnimation(params: {
     poseTemplateIds: string[];
     description: string;
+    swapped?: boolean;
   }) {
     if (!activePanelId) return;
     const panel = project.panels.find((p) => p.id === activePanelId);
@@ -1176,6 +1177,11 @@ export default function App() {
         imageData: panel.generatedImageData,
         description: params.description,
         poseTemplateIds: params.poseTemplateIds,
+        swapped: params.swapped,
+        cast: panel.characters
+          .map((id) => project.characters.find((c) => c.id === id))
+          .flatMap((c) => (c ? [`${c.name}: ${c.description}`] : []))
+          .join('; '),
         scene: panel.structuredPrompt
           ? comfyUIService.buildPositivePrompt(
               panel.structuredPrompt,

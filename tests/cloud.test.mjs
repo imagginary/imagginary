@@ -48,6 +48,18 @@ test('every feature sends a request its provider accepts, and charges the advert
   }
 });
 
+test('a pose for two people asks for both of them, at the same price', async () => {
+  const b = backend();
+  const ask = async (people) => {
+    const { cost } = await b.call('submit', 'PRO', { feature: 'pose', params: { ...PARAMS.pose, prompt: 'They shake hands', people } });
+    assert.equal(cost, COST.pose);
+    return [...b.provider.jobs.values()].at(-1).input.prompt;
+  };
+  assert.match(await ask(2), /two characters.*left skeleton.*do not mix them up.*They shake hands/s);
+  assert.match(await ask(1), /its main character/);
+  assert.match(await ask(undefined), /its main character/);
+});
+
 test('a panel in a trained style uses the style model', async () => {
   const b = backend();
   await b.call('submit', 'STUDIO', { feature: 'panel', params: { ...PARAMS.panel, width: 1920, height: 1080, lora_url: 'https://v3.fal.media/result/style.safetensors', lora_scale: 9 } });

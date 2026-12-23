@@ -82,9 +82,9 @@ export function registerCloudHandlers({
     return { base64: asPng(await cloud.run('inpaint', { prompt, image_url, marked_url }, { ...image, signal, onProgress: progress })) };
   });
 
-  handle('cloud-pose', async ({ imageData, poseImageData, prompt }, { progress, signal }) => {
+  handle('cloud-pose', async ({ imageData, poseImageData, prompt, people }, { progress, signal }) => {
     const [image_url, pose_url] = await Promise.all([uploadImage(imageData, 'panel.png'), uploadImage(poseImageData, 'pose.png')]);
-    return { base64: asPng(await cloud.run('pose', { prompt, image_url, pose_url }, { ...image, signal, onProgress: progress })) };
+    return { base64: asPng(await cloud.run('pose', { prompt, image_url, pose_url, people }, { ...image, signal, onProgress: progress })) };
   });
 
   // ── Video ─────────────────────────────────────────────────────────────────

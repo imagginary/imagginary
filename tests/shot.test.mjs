@@ -59,7 +59,7 @@ test('a shot says how its people look, once', () => {
 });
 
 const vocabulary = readFileSync(new URL('../src/data/PoseVocabulary.ts', import.meta.url), 'utf8');
-const { POSE_VOCABULARY } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(vocabulary))}`);
+const { POSE_VOCABULARY, poseFigures, describePose, hasRoles } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(vocabulary))}`);
 
 test('poses look like their names, not like someone standing', () => {
   const joints = (id) => POSE_VOCABULARY.find((p) => p.id === id).keyframe.joints;
@@ -78,4 +78,33 @@ test('poses look like their names, not like someone standing', () => {
   const back = joints('standing-back-to-camera');
   assert.deepEqual(back.slice(0, 3), [null, null, null]);
   assert.ok(back[5].x > back[6].x);
+});
+
+test('poses with two people: both are complete, touch where they should, and can swap roles', () => {
+  const pairs = POSE_VOCABULARY.filter((p) => p.category === 'duo');
+  assert.equal(pairs.length, 12);
+  assert.deepEqual(POSE_VOCABULARY.filter((p) => p.partner), pairs);
+  for (const p of pairs) {
+    const [left, right] = poseFigures(p);
+    for (const { joints } of [left, right]) {
+      assert.equal(joints.length, 17, p.id);
+      for (const q of joints) assert.ok(!q || (q.x > 0.02 && q.x < 0.98 && q.y > 0.02 && q.y < 0.98), p.id);
+    }
+    assert.ok(left.joints[0].x < right.joints[0].x, `${p.id}: the left person comes first`);
+    // Swapped twice, the pose is the same again, and the left person still comes first.
+    const swapped = poseFigures(p, true);
+    assert.ok(swapped[0].joints[0].x < swapped[1].joints[0].x, p.id);
+    const again = poseFigures({ ...p, keyframe: swapped[0], partner: swapped[1] }, true);
+    [left, right].forEach((figure, n) => figure.joints.forEach((q, i) => assert.ok(!q || Math.hypot(q.x - again[n].joints[i].x, q.y - again[n].joints[i].y) < 1e-9, p.id)));
+    assert.doesNotMatch(describePose(p) + describePose(p, true), /[{}]/);
+    assert.equal(hasRoles(p), describePose(p) !== describePose(p, true), p.id);
+  }
+  // The hands meet. x is stretched by the 4:3 box.
+  const [a, b] = poseFigures(pairs.find((p) => p.id === 'duo-handshake')).map((f) => f.joints[9]);
+  assert.ok(Math.hypot((a.x - b.x) * 4 / 3, a.y - b.y) < 0.06);
+  const punch = pairs.find((p) => p.id === 'duo-punch');
+  assert.equal(describePose(punch), 'The person on the left punches the person on the right in the face. The person on the right staggers back.');
+  assert.equal(describePose(punch, true), 'The person on the right punches the person on the left in the face. The person on the left staggers back.');
+  // One person stays as before.
+  assert.equal(poseFigures(POSE_VOCABULARY[0], true).length, 1);
 });
