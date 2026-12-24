@@ -45,8 +45,9 @@ jobs:
 
       - uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: 3.8.0 # fixed, so that a new version cannot change how this job works
 
+      # Since version 3 the CLI asks before every change to a hosted project; --yes answers for this job.
       # Empty values are skipped, so they never overwrite something set in the dashboard.
       - name: Set function secrets
         env:
@@ -70,10 +71,10 @@ jobs:
             DODO_STARTER_CREDITS_URL DODO_STANDARD_CREDITS_URL DODO_POWER_CREDITS_URL; do
             if [ -n "${!name}" ]; then args+=("$name=${!name}"); else echo "::warning::$name is not set"; fi
           done
-          supabase secrets set "${args[@]}" --project-ref "$PROJECT_REF"
+          supabase secrets set "${args[@]}" --remote="$PROJECT_REF" --yes
 
       - name: Deploy Edge Functions
         run: |
           for name in cloud dodo-webhook submit-generation deduct-credits get-balance provision-user; do
-            supabase functions deploy "$name" --project-ref "$PROJECT_REF" --no-verify-jwt
+            supabase functions deploy "$name" --remote="$PROJECT_REF" --no-verify-jwt --yes
           done
