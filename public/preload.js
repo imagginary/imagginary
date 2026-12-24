@@ -74,6 +74,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('local-setup', handler);
     return () => ipcRenderer.removeListener('local-setup', handler);
   },
+  // A new version, fetched in the background
+  getReadyUpdate: () => ipcRenderer.invoke('get-ready-update'),
+  installUpdate: () => ipcRenderer.invoke('install-update'),
+  onUpdateReady: (cb) => {
+    const handler = (_event, version) => cb(version);
+    ipcRenderer.on('update-ready', handler);
+    return () => ipcRenderer.removeListener('update-ready', handler);
+  },
   // Pro model (RealVisXL V4.0) download
   downloadProModel: () => ipcRenderer.invoke('download-pro-model'),
   onProModelProgress: (cb) => {

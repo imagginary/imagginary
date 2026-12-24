@@ -6,6 +6,7 @@ import { AspectRatio, getAspectRatio, DEFAULT_ASPECT_RATIO_ID } from '../data/As
 import { settingsService } from '../services/SettingsService';
 import { licenseService, creditCost } from '../services/LicenseService';
 import { FEATURES } from '../../supabase/functions/_shared/pricing';
+import { refusedForContent } from '../data/ContentRules';
 import { fileUrl } from '../services/LipSyncService';
 import type { MotionEngine } from '../services/ComfyUIService';
 import MotionEnginePicker, { motionEngineNote, useMotionEngine } from './MotionEnginePicker';
@@ -25,6 +26,7 @@ interface PanelViewerProps {
   onOpenVideoTransfer?: () => void;
   onOpenVoiceStudio?: () => void;
   onOpenSettings?: () => void;
+  onOpenRules?: () => void;
   onClearError?: () => void;
   /** Stops whatever is running on this panel. */
   onCancel?: () => void;
@@ -85,6 +87,7 @@ export default function PanelViewer({
   onOpenVideoTransfer,
   onOpenVoiceStudio,
   onOpenSettings,
+  onOpenRules,
   onClearError,
   onCancel,
   comfyuiConnected,
@@ -771,6 +774,14 @@ export default function PanelViewer({
                   onClick={(e) => { e.stopPropagation(); window.electronAPI?.openExternal(progress.errorLink!.url); }}
                 >
                   {progress.errorLink.label}
+                </button>
+              )}
+              {onOpenRules && refusedForContent(progress?.error) && (
+                <button
+                  className="mt-3 text-xs text-imagginary-400 hover:text-imagginary-300 underline underline-offset-2"
+                  onClick={(e) => { e.stopPropagation(); onOpenRules(); }}
+                >
+                  What you can make
                 </button>
               )}
               <p className="text-[10px] text-gray-600 mt-4">Click anywhere to dismiss</p>

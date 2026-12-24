@@ -334,6 +334,15 @@ jobs:
           name: linux-release
           path: release/
 
+      - name: Get the release check
+        uses: actions/checkout@v4
+        with:
+          path: source
+          sparse-checkout: scripts
+
+      - name: Check that installed apps can update to this version
+        run: node source/scripts/check-release.mjs release "$GITHUB_REF_NAME"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

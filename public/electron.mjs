@@ -15,6 +15,7 @@ import { createCloudClient } from './cloudClient.mjs';
 import { registerCloudHandlers } from './cloudHandlers.mjs';
 import { XFADE_SECONDS, comicSound, hasSound } from './comicSound.mjs';
 import { createLocalSetup, fetchMissing, findComfyUIPath, isPortOpen, streamDownload } from './localSetup.mjs';
+import { registerUpdates } from './updates.mjs';
 import { registerVoiceHandlers } from './voice.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -130,20 +131,6 @@ function createMainWindow() {
       pendingDeepLink = null;
     }
   });
-
-  // Auto-update: download in background; show banner on update-available
-  // Errors (e.g. code signature validation) are caught silently — banner stays visible
-  if (app.isPackaged && !START_TEST) {
-    autoUpdater.autoDownload = true;
-    autoUpdater.autoInstallOnAppQuit = true;
-    autoUpdater.on('update-available', () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('update-available');
-      }
-    });
-    autoUpdater.on('error', () => { /* silent — banner stays, no crash */ });
-    autoUpdater.checkForUpdatesAndNotify().catch(() => {});
-  }
 }
 
 // ── ComfyUI local proxy ───────────────────────────────────────────────────────
@@ -315,6 +302,11 @@ app.whenReady().then(async () => {
   // The window never waits for the local AI.
   createMainWindow();
   startLocalParts();
+  const updates = registerUpdates({
+    autoUpdater, ipcMain,
+    send: (channel, data) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, data); },
+  });
+  if (app.isPackaged && !START_TEST) updates.check();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();

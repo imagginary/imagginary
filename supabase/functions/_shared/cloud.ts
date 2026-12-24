@@ -296,7 +296,7 @@ async function take(a: Account, feature: Feature, cost: number, model: string, d
   if ('id' in r) return r.id;
   if (r.error === 'lora_limit') throw new CloudError('lora_limit', 'You have used all style trainings for this month', 402);
   const now = await freshBalance(a, deps);
-  throw new CloudError('insufficient_credits', `This needs ${cost} credits and you have ${now.subscription_credits + now.topup_credits}`, 402);
+  throw new CloudError('insufficient_credits', `This needs ${cost} credit${cost === 1 ? '' : 's'} and you have ${now.subscription_credits + now.topup_credits}.`, 402);
 }
 
 export async function status(id: string, account: Account, deps: Deps) {

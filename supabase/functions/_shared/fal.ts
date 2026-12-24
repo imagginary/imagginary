@@ -21,9 +21,12 @@ export function assertFalUrl(value: unknown, name: string): string {
   return String(value);
 }
 
+const CONTENT_RULES = 'The image and video service did not make this because of its content rules. A milder description may work.';
+
 function describe(body: string): string {
   try {
     const j = JSON.parse(body);
+    if (Array.isArray(j.detail) && j.detail.some((x: any) => x?.type === 'content_policy_violation')) return CONTENT_RULES;
     const d = Array.isArray(j.detail) ? j.detail.map((x: any) => x?.msg).filter(Boolean).join('; ') : j.detail ?? j.error ?? j.message;
     if (d) return String(d).slice(0, 300);
   } catch { /* not JSON */ }
