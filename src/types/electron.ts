@@ -87,6 +87,10 @@ export interface ElectronAPI {
   startLocalSetup: () => Result;
   stopLocalSetup: () => Result;
   onLocalSetup: (cb: (state: LocalSetupState) => void) => Unsubscribe;
+  /** The new version that only needs a restart, or null. */
+  getReadyUpdate: () => Promise<string | null>;
+  installUpdate: () => Promise<boolean>;
+  onUpdateReady: (cb: (version: string) => void) => Unsubscribe;
   checkOllama: () => Promise<{ connected: boolean }>;
   ollamaListModels: () => Promise<{ models: string[] }>;
   checkComfyUI: () => Promise<{ connected: boolean }>;

@@ -14,6 +14,7 @@ interface Props {
   isStudio?: boolean;
   drawing: LocalDrawing;
   setup: LocalSetupState;
+  onOpenRules: () => void;
   onClose: () => void;
 }
 
@@ -97,7 +98,7 @@ function KeyInput({
   );
 }
 
-export default function SettingsModal({ isPro, isStudio = false, drawing, setup, onClose }: Props) {
+export default function SettingsModal({ isPro, isStudio = false, drawing, setup, onOpenRules, onClose }: Props) {
   const settings = settingsService.get();
   const [availableCheckpoints, setAvailableCheckpoints] = useState<string[]>([]);
   const [activeCheckpoint, setActiveCheckpoint] = useState(settings.activeCheckpoint ?? '');
@@ -182,6 +183,9 @@ export default function SettingsModal({ isPro, isStudio = false, drawing, setup,
         </div>
 
         <div className="px-5 py-5 space-y-6">
+          <button onClick={onOpenRules} className="text-xs text-imagginary-400 hover:text-imagginary-300 underline underline-offset-2">
+            What you can make
+          </button>
 
           {/* ── Active Model ── */}
           <div className="space-y-3">

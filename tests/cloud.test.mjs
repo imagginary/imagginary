@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { backend, ENV } from './helpers/backend.mjs';
 import { wav } from './helpers/media.mjs';
 import { creditCost, FEATURES, PLANS, STYLE_PANEL_MODEL, TOPUPS } from '../supabase/functions/_shared/pricing.ts';
 import { cleanPrompt, withoutSheetWords } from '../supabase/functions/_shared/cloud.ts';
 import { legacyBalance, legacySubmit } from '../supabase/functions/_shared/legacy.ts';
+
+const rules = readFileSync(new URL('../src/data/ContentRules.ts', import.meta.url), 'utf8');
+const { refusedForContent } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(rules))}`);
 
 const DAY = 86_400_000;
 const PRO = PLANS.pro.monthlyCredits;
@@ -353,6 +357,17 @@ test("trouble with our own provider accounts never reads like the customer's pro
   assert.match(logged.mock.calls.map((c) => c.arguments.join(' ')).join('\n'), /free tier[^]*Exhausted balance/);
   refuse('queue.fal.run', 422, { detail: [{ msg: 'The picture is too small' }] });
   await assert.rejects(b.call('submit', 'STUDIO', { feature: 'panel', params: PARAMS.panel }), /picture is too small/);
+});
+
+test('a picture refused for its content says so in plain words and costs nothing', async () => {
+  const b = backend({ polls: 0 }), { fetch } = b.deps;
+  const { generation_id } = await b.call('submit', 'PRO', { feature: 'panel', params: PARAMS.panel });
+  const detail = [{ loc: ['body', 'prompt'], msg: 'The content could not be processed because it was flagged by a content checker.', type: 'content_policy_violation' }];
+  b.deps.fetch = async (u, i) => (/requests\/[^/]+$/.test(new URL(String(u)).pathname) ? Response.json({ detail }, { status: 422 }) : fetch(u, i));
+  const s = await b.call('status', 'PRO', { generation_id });
+  assert.deepEqual([s.status, s.refunded], ['failed', true]);
+  assert.ok(refusedForContent(s.error)); // the app then links to the rules
+  assert.equal(credits(b), PRO);
 });
 
 test('a job that ends with a server error at the provider fails at once, and a short hiccup does not', async () => {

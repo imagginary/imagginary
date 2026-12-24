@@ -5,6 +5,7 @@ import { settingsService } from './SettingsService';
 import { telemetryService } from './TelemetryService';
 import { licenseService, creditCost } from './LicenseService';
 import { CloudFeatureError, runCloudMedia, isCanceled } from './CloudService';
+import { askForLocal } from './localQuestion';
 import type { ProgressFn } from './CloudService';
 import { MAX_REFERENCES } from '../../supabase/functions/_shared/pricing';
 import { getComfyUIUrl } from '../config/services';
@@ -407,8 +408,8 @@ export class ComfyUIService {
   }
 
   /**
-   * Runs `cloud` for Pro and Studio and falls back to `local` when the cloud job fails.
-   * If no local engine is running, the user sees the real cloud error instead.
+   * Runs `cloud` for Pro and Studio. When the cloud job fails and a local engine is running, the user
+   * decides whether to draw with that: it looks different and has no content filter. Otherwise they see why.
    */
   private async cloudOrLocal(cost: number, cloud: () => Promise<string>, local: () => Promise<string>, onProgress?: ProgressFn): Promise<string> {
     if (!licenseService.isPro()) return local();
@@ -421,9 +422,11 @@ export class ComfyUIService {
         reason = err instanceof Error ? err.message : 'The cloud job failed.';
       }
     }
+    console.warn('[cloud] not drawn:', reason);
     if (!(await this.isLocalReady())) throw new Error(reason);
-    console.warn('[cloud] using the local engine instead:', reason);
-    onProgress?.(5, `${reason} Using your local engine…`);
+    onProgress?.(5, 'Waiting for your answer…');
+    if (!(await askForLocal(reason))) throw new Error(reason);
+    onProgress?.(5, 'Drawing on this computer…');
     return local();
   }
 

@@ -12,6 +12,9 @@ import VoiceStudio from './components/VoiceStudio';
 import ActivateLicense from './components/ActivateLicense';
 import SettingsModal from './components/SettingsModal';
 import LocalSetupBar from './components/LocalSetupBar';
+import LocalQuestionDialog from './components/LocalQuestionDialog';
+import ContentRulesModal from './components/ContentRulesModal';
+import UpdateBar from './components/UpdateBar';
 import { useLocalSetup } from './hooks/useLocalSetup';
 import { localDrawing } from './services/localDrawing';
 import SharedStudioPanel from './components/SharedStudioPanel';
@@ -156,6 +159,7 @@ export default function App() {
   const tierAccent = TIER_COLORS[currentTier].accent;
   const [showActivateLicense, setShowActivateLicense] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showRules, setShowRules] = useState(false);
   // Drawing on this computer. `modelMissing` is null until the engine was asked.
   const [modelMissing, setModelMissing] = useState<boolean | null>(null);
   const [localBarHidden, setLocalBarHidden] = useState(false);
@@ -709,6 +713,11 @@ export default function App() {
     } finally {
       setIsSaving(false);
     }
+  }
+
+  /** Nothing may be lost when the app restarts for an update. An empty new project needs no file. */
+  async function saveForRestart(): Promise<boolean> {
+    return (!lastSavedPath.current && project.panels.every(isUntouchedPanel)) || handleSave();
   }
 
   async function handleLoad() {
@@ -1552,6 +1561,7 @@ export default function App() {
 
         {/* Center */}
         <div className="flex-1 flex flex-col min-h-0 min-w-0">
+          <UpdateBar beforeRestart={saveForRestart} />
           {isPro && serviceStatus.comfyui === 'connected' && !proModelInstalled && !modelMissing && !proBannerHidden && (
             <div className="mx-3 mt-2 shrink-0 bg-amber-900/30 border border-amber-700 rounded-lg p-3">
               <div className="flex items-center justify-between gap-3">
@@ -1614,6 +1624,7 @@ export default function App() {
             onClearError={() => setProgress(null)}
             onCancel={isPoseGenerating ? handleCancelPose : stopJobs}
             onOpenSettings={() => setShowSettings(true)}
+            onOpenRules={() => setShowRules(true)}
             comfyuiConnected={serviceStatus.comfyui === 'connected'}
             wanModelAvailable={wanModelAvailable}
             wanModelWarning={wanModelWarning}
@@ -1637,6 +1648,7 @@ export default function App() {
             isPro={isPro}
             estimatedSeconds={isPro ? null : estimatedGenerationSeconds}
             onUpgradeClick={() => setShowActivateLicense(true)}
+            onOpenRules={() => setShowRules(true)}
           />
         </div>
 
@@ -1721,6 +1733,7 @@ export default function App() {
           isStudio={licenseService.isStudio()}
           drawing={drawing}
           setup={setup}
+          onOpenRules={() => setShowRules(true)}
           onClose={() => setShowSettings(false)}
         />
       )}
@@ -1736,6 +1749,9 @@ export default function App() {
           onClose={() => setShowActivateLicense(false)}
         />
       )}
+
+      <LocalQuestionDialog onOpenRules={() => setShowRules(true)} />
+      {showRules && <ContentRulesModal onClose={() => setShowRules(false)} />}
 
       {/* First cloud generation toast — auto-dismisses after 4s */}
       {cloudToast && (

@@ -24,6 +24,7 @@ interface ShotInputProps {
   disabled: boolean;
   estimatedSeconds?: number | null;
   onUpgradeClick?: () => void;
+  onOpenRules?: () => void;
 }
 
 function ConstraintSelect({
@@ -65,6 +66,7 @@ export default function ShotInput({
   disabled,
   estimatedSeconds,
   onUpgradeClick,
+  onOpenRules,
   isPro = false,
 }: ShotInputProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -126,6 +128,7 @@ export default function ShotInput({
 
       <p className="mt-2 text-[10px] text-gray-700">
         Press Enter to generate · Describe shot type, subject, setting, mood, lighting
+        {onOpenRules && <>{' · '}<button className="text-gray-500 hover:text-gray-300 underline" onClick={onOpenRules}>What you can make</button></>}
       </p>
       {estimatedSeconds && estimatedSeconds > 60 && (
         <p className="text-[9px] text-amber-700 mt-1">
