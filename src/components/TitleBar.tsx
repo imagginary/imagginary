@@ -3,6 +3,9 @@ import { Save, FolderOpen, Plus, Video, Loader2, HelpCircle, Settings, ScrollTex
 import { ServiceStatus } from '../types';
 import type { Tier } from '../utils/tierColors';
 
+// macOS draws its three window buttons over the left end of this bar.
+const LEFT_SPACE = window.electronAPI?.platform === 'darwin' ? 88 : undefined;
+
 interface TitleBarProps {
   projectTitle: string;
   serviceStatus: ServiceStatus;
@@ -146,12 +149,12 @@ export default function TitleBar({
     <>
       <div
         className="flex items-center justify-between px-4 h-11 bg-gray-950 border-b border-gray-800 select-none shrink-0"
-        style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
+        style={{ WebkitAppRegion: 'drag', paddingLeft: LEFT_SPACE } as React.CSSProperties}
       >
         {/* Left — app identity */}
-        <div className="flex items-center gap-2" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+        <div className="flex items-center gap-2 min-w-0 whitespace-nowrap" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
           {/* 32px mark — simplified for small sizes per brand guidelines */}
-          <svg width="20" height="20" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <svg className="shrink-0" width="20" height="20" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
             <rect x="14" y="14" width="28" height="22" rx="2" fill="none" stroke={tierAccent} strokeWidth="2" opacity="0.4"/>
             <rect x="6" y="6" width="28" height="22" rx="2" fill="#080808" stroke={tierAccent} strokeWidth="2.5"/>
             <rect x="3" y="10" width="4" height="3" rx="0.75" fill={tierAccent} opacity="0.7"/>
@@ -159,7 +162,7 @@ export default function TitleBar({
             <rect x="33" y="10" width="4" height="3" rx="0.75" fill={tierAccent} opacity="0.7"/>
             <rect x="33" y="16" width="4" height="3" rx="0.75" fill={tierAccent} opacity="0.7"/>
           </svg>
-          <span className="text-xs font-semibold tracking-widest uppercase" style={{ color: tierAccent }}>Imagginary</span>
+          <span className="hidden min-[1350px]:inline text-xs font-semibold tracking-widest uppercase" style={{ color: tierAccent }}>Imagginary</span>
           {currentTier !== 'community' && (
             <span
               className="text-[10px] font-bold px-1.5 py-0.5 rounded-full ml-1"
@@ -188,7 +191,7 @@ export default function TitleBar({
             />
           ) : (
             <span
-              className={`text-sm text-gray-200 font-medium truncate max-w-[240px] ${onRenameProject ? 'cursor-pointer hover:text-white' : ''}`}
+              className={`text-sm text-gray-200 font-medium truncate min-w-0 max-w-[240px] ${onRenameProject ? 'cursor-pointer hover:text-white' : ''}`}
               onClick={startTitleEdit}
               title={onRenameProject ? 'Click to rename project' : undefined}
             >
@@ -202,7 +205,7 @@ export default function TitleBar({
 
         {/* Right — actions */}
         <div
-          className="flex items-center gap-1"
+          className="flex items-center gap-1 shrink-0"
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
           <button

@@ -13,6 +13,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import ElectronStore from 'electron-store';
 import { createCloudClient } from './cloudClient.mjs';
 import { registerCloudHandlers } from './cloudHandlers.mjs';
+import { XFADE_SECONDS, comicSound, hasSound } from './comicSound.mjs';
 import { createLocalSetup, fetchMissing, findComfyUIPath, isPortOpen, streamDownload } from './localSetup.mjs';
 import { registerVoiceHandlers } from './voice.mjs';
 
@@ -97,6 +98,7 @@ function createMainWindow() {
     minHeight: 700,
     frame: false,
     titleBarStyle: 'hidden',
+    trafficLightPosition: { x: 16, y: 15 }, // centred in the 44 px title bar, which leaves room for them
     backgroundColor: '#030712',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -1011,7 +1013,6 @@ function selectAmbientSound(mood) {
  * For N ≥ 2 clips, returns a chained xfade expression and the label of
  * the final output stream.
  */
-const XFADE_SECONDS = 0.167;
 function buildXfadeFilter(durations, xfadeDur = XFADE_SECONDS) {
   const N = durations.length;
   if (N === 1) return { filterStr: null, finalLabel: '0:v' };
@@ -1170,66 +1171,28 @@ ipcMain.handle('export-motion-comic', async (event, { panels, outputPath }) => {
 
     sendProgress(90);
 
-    // ── 5. Mix ambient sound + per-panel voice tracks ────────────────────
+    // ── 5. Mix ambient sound, voice lines and the clips' own sound ───────
     const dominantMood = validPanels.find((p) => p.mood)?.mood || '';
     const soundPath = selectAmbientSound(dominantMood);
 
-    // Collect voice tracks with their cumulative timeline offset (ms)
-    const comicVoiceTracks = [];
-    let comicCumulativeMs = 0;
-    for (const p of validPanels) {
-      if (p.voicePath && fs.existsSync(p.voicePath)) {
-        comicVoiceTracks.push({ path: p.voicePath, delayMs: Math.round(comicCumulativeMs) });
-      }
-      comicCumulativeMs += ((p.duration ?? 3) - XFADE_SECONDS) * 1000; // each fade overlaps two panels
-    }
-    const hasComicVoice = comicVoiceTracks.length > 0;
+    const sound = comicSound(await Promise.all(validPanels.map(async (p) => {
+      const voicePath = p.voicePath && fs.existsSync(p.voicePath) ? p.voicePath : null;
+      // A lip sync clip says the same line again.
+      const useClip = p.resolvedType === 'video' && !(p.clipHasVoice && voicePath);
+      return { duration: p.duration, voicePath, clipSound: useClip && await hasSound(ffmpeg, p.resolvedPath) ? p.resolvedPath : null };
+    })), soundPath);
 
-    if (!soundPath && !hasComicVoice) {
+    if (!sound) {
       // No audio at all — copy assembled video directly
       fs.copyFileSync(assembledPath, outputPath);
     } else {
-      // input 0 = assembled video
-      // inputs 1..N = voice WAVs (if any)
-      // input N+1 = ambient loop (if any)
-      const voiceInputArgs = comicVoiceTracks.flatMap((t) => ['-i', t.path]);
-      const ambientInputArgs = soundPath ? ['-stream_loop', '-1', '-i', soundPath] : [];
-      const ambientIdx = comicVoiceTracks.length + 1;
-
-      let filterComplex;
-      if (hasComicVoice && soundPath) {
-        const delayFilters = comicVoiceTracks.map((t, i) =>
-          `[${i + 1}:a]adelay=${t.delayMs}|${t.delayMs}[cv${i}]`
-        );
-        const voiceMixInputs = comicVoiceTracks.map((_, i) => `[cv${i}]`).join('');
-        filterComplex = [
-          ...delayFilters,
-          `${voiceMixInputs}amix=inputs=${comicVoiceTracks.length}:duration=longest:dropout_transition=0:normalize=0[vmix]`,
-          `[${ambientIdx}:a]volume=-18dB[amb]`,
-          `[vmix][amb]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[aout]`,
-        ].join(';');
-      } else if (hasComicVoice) {
-        const delayFilters = comicVoiceTracks.map((t, i) =>
-          `[${i + 1}:a]adelay=${t.delayMs}|${t.delayMs}[cv${i}]`
-        );
-        const voiceMixInputs = comicVoiceTracks.map((_, i) => `[cv${i}]`).join('');
-        filterComplex = [
-          ...delayFilters,
-          `${voiceMixInputs}amix=inputs=${comicVoiceTracks.length}:duration=longest:dropout_transition=0:normalize=0[aout]`,
-        ].join(';');
-      } else {
-        // ambient only — preserved exactly as before
-        filterComplex = `[${ambientIdx}:a]volume=-18dB[aout]`;
-      }
-
       const audioMixArgs = [
         '-y',
         '-i', assembledPath,
-        ...voiceInputArgs,
-        ...ambientInputArgs,
-        '-filter_complex', filterComplex,
+        ...sound.inputs,
+        '-filter_complex', sound.filter,
         '-map', '0:v', '-map', '[aout]',
-        '-shortest',
+        '-t', sound.seconds.toFixed(3),
         '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
         '-movflags', '+faststart',
         outputPath,

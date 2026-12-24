@@ -5,11 +5,20 @@ import { FEATURES } from '../../supabase/functions/_shared/pricing';
 
 /** Length of a voice line in seconds, or null if it cannot be read. */
 export function audioSeconds(path: string): Promise<number | null> {
+  return mediaSeconds(new Audio(), fileUrl(path));
+}
+
+/** Length of a clip, given as a data address. */
+export function clipSeconds(data: string): Promise<number | null> {
+  return mediaSeconds(document.createElement('video'), data);
+}
+
+function mediaSeconds(media: HTMLMediaElement, src: string): Promise<number | null> {
   return new Promise((resolve) => {
-    const audio = new Audio(fileUrl(path));
-    audio.preload = 'metadata';
-    audio.onloadedmetadata = () => resolve(Number.isFinite(audio.duration) ? audio.duration : null);
-    audio.onerror = () => resolve(null);
+    media.preload = 'metadata';
+    media.onloadedmetadata = () => resolve(Number.isFinite(media.duration) ? media.duration : null);
+    media.onerror = () => resolve(null);
+    media.src = src;
   });
 }
 

@@ -30,6 +30,8 @@ export interface AnimaticPanel {
 
 export interface MotionComicPanel extends AnimaticPanel {
   motionClipPath: string | null;
+  /** A lip sync clip already contains the panel's voice line. */
+  clipHasVoice: boolean;
   mood: string | null;
 }
 

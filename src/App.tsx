@@ -26,7 +26,7 @@ import CharacterLibrary from './components/CharacterLibrary';
 import RightSidebar from './components/RightSidebar';
 import { licenseService } from './services/LicenseService';
 import { isCanceled } from './services/CloudService';
-import { audioSeconds } from './services/LipSyncService';
+import { audioSeconds, clipSeconds } from './services/LipSyncService';
 import { useCredits } from './hooks/useCredits';
 import { getTier, TIER_COLORS } from './utils/tierColors';
 import { telemetryService } from './services/TelemetryService';
@@ -60,6 +60,7 @@ import {
   STYLE_VAULT,
 } from './data/StyleVault';
 import { getAspectRatio, safeGetAspectRatio, DEFAULT_ASPECT_RATIO_ID } from './data/AspectRatios';
+import { createEmptyPanel, isUntouchedPanel } from './utils/panels';
 
 const DEFAULT_STYLE: StyleProfile = STYLE_CLASSIC_STORYBOARD;
 
@@ -92,32 +93,6 @@ function createEmptyProject(title = 'Untitled Project'): Project {
     style: DEFAULT_STYLE,
     aspectRatioId: DEFAULT_ASPECT_RATIO_ID,
     filePath: null,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  };
-}
-
-function createEmptyPanel(order: number): Panel {
-  return {
-    id: `panel_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    order,
-    shotDescription: '',
-    structuredPrompt: null,
-    generatedImagePath: null,
-    generatedImageData: null,
-    shotType: null,
-    angle: null,
-    mood: null,
-    characters: [],
-    notes: '',
-    duration: 3,
-    motionDescription: '',
-    motionClipPath: null,
-    motionClipData: null,
-    poseClipPath: null,
-    poseClipData: null,
-    voicePath: null,
-    voiceCharacterId: null,
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };
@@ -389,10 +364,10 @@ export default function App() {
     }
   }
 
-  function updatePanel(id: string, updates: Partial<Panel>) {
+  function updatePanel(id: string, updates: Partial<Panel> | ((current: Panel) => Partial<Panel>)) {
     setProject((prev) => ({
       ...prev,
-      panels: prev.panels.map((p) => p.id === id ? { ...p, ...updates, updatedAt: Date.now() } : p),
+      panels: prev.panels.map((p) => p.id === id ? { ...p, ...(typeof updates === 'function' ? updates(p) : updates), updatedAt: Date.now() } : p),
       updatedAt: Date.now(),
     }));
   }
@@ -979,8 +954,11 @@ export default function App() {
   ): Promise<void> {
     if (shots.length === 0) return;
 
+    // A new project starts with one blank panel. The first shot takes its place.
+    const blankId = project.panels.length === 1 && isUntouchedPanel(project.panels[0]) ? project.panels[0].id : null;
+
     // Create all panels upfront with character IDs pre-assigned
-    const baseOrder = project.panels.length;
+    const baseOrder = blankId ? 0 : project.panels.length;
     const newPanels: Panel[] = shots.map((shot, i) => ({
       ...createEmptyPanel(baseOrder + i),
       shotDescription: shot.shotDescription,
@@ -997,7 +975,7 @@ export default function App() {
     // Add all panels in one state update, then select the first one
     setProject((prev) => ({
       ...prev,
-      panels: [...prev.panels, ...newPanels],
+      panels: [...prev.panels.filter((p) => p.id !== blankId), ...newPanels],
       updatedAt: Date.now(),
     }));
     setActivePanelId(firstNewPanelId);
@@ -1237,7 +1215,13 @@ export default function App() {
   }
 
   async function setPanelClip(panelId: string, name: string, data: string) {
-    updatePanel(panelId, { motionClipData: data, motionClipPath: await saveClip(name, data) });
+    const path = await saveClip(name, data);
+    const seconds = await clipSeconds(data);
+    // As with a voice line: a panel lasts at least as long as its clip, or the Motion Comic cuts the clip off.
+    updatePanel(panelId, (panel) => ({
+      motionClipData: data, motionClipPath: path,
+      duration: Math.max(panel.duration, seconds ? Math.min(10, Math.floor(seconds * 2) / 2) : 0),
+    }));
   }
 
   async function handleApplyMotionClip({ clipId, videoData }: { clipId: string; videoData: string }) {
