@@ -66,6 +66,7 @@ import {
 } from './data/StyleVault';
 import { getAspectRatio, safeGetAspectRatio, DEFAULT_ASPECT_RATIO_ID } from './data/AspectRatios';
 import { createEmptyPanel, isUntouchedPanel } from './utils/panels';
+import { earlierPanels } from './services/sameScene';
 
 const DEFAULT_STYLE: StyleProfile = STYLE_CLASSIC_STORYBOARD;
 
@@ -459,7 +460,8 @@ export default function App() {
     overrideCharacterIds?: string[],
     overrideConstraints?: Partial<ShotConstraints>,
     panelOverride?: Panel,
-  ) {
+    panels: Panel[] = project.panels,
+  ): Promise<string | undefined> {
     if (!description.trim()) return;
     // Pro and Studio read and draw shots in the cloud. The free app needs both local engines.
     if (!isPro && !drawing.ready) {
@@ -555,7 +557,8 @@ export default function App() {
         (prog, msg) => { if (stops.current === run) setProgress({ panelId, status: 'generating', progress: 15 + (prog * 0.85), message: msg }); },
         characterIds,
         project.style,
-        structuredPrompt.angle
+        structuredPrompt.angle,
+        panel ? earlierPanels(panel, panels, project.style.id) : []
       );
 
       let savedPath: string | null = null;
@@ -585,6 +588,7 @@ export default function App() {
       telemetryService.track('panel_generated', { style: project.style.id, hasCharacters: characterIds.length > 0 });
       setProgress({ panelId, status: 'complete', progress: 100, message: 'Complete' });
       scheduleProgressClear();
+      return imageData;
     } catch (error) {
       if (stops.current !== run) return;
       // Detect model-not-found errors and surface the recovery banner
@@ -971,6 +975,7 @@ export default function App() {
 
     // Create all panels upfront with character IDs pre-assigned
     const baseOrder = blankId ? 0 : project.panels.length;
+    const script = `script_${Date.now()}`;
     const newPanels: Panel[] = shots.map((shot, i) => ({
       ...createEmptyPanel(baseOrder + i),
       shotDescription: shot.shotDescription,
@@ -980,6 +985,7 @@ export default function App() {
         shotType: shot.shotType, timeOfDay: shot.timeOfDay, additionalDetails: shot.shotDescription,
       },
       characters: shot.assignedCharacterIds,
+      scene: { script, place: shot.place, people: shot.characterNames },
     }));
 
     const firstNewPanelId = newPanels[0].id;
@@ -999,13 +1005,15 @@ export default function App() {
 
     // Generate sequentially — one at a time because ComfyUI processes one job at a time
     const run = stops.current;
+    const drawn = [...newPanels]; // with their pictures: every next panel has to match the ones before
     for (let i = 0; i < newPanels.length; i++) {
       if (stops.current !== run) break; // Cancel stops the whole script, not only this panel
       onProgress(i + 1, newPanels.length);
       try {
         // Pass the panel object directly so generate() never reads stale React state.
         // overrideCharacterIds is also passed for clarity, though panelOverride.characters has the same value.
-        await generate(newPanels[i].id, shots[i].shotDescription, shots[i].assignedCharacterIds, undefined, newPanels[i]);
+        const image = await generate(newPanels[i].id, shots[i].shotDescription, shots[i].assignedCharacterIds, undefined, newPanels[i], drawn);
+        if (image) drawn[i] = { ...newPanels[i], generatedImageData: image, styleProfileId: project.style.id };
       } catch (err) {
         // Log and continue — don't abort the sequence on a single panel failure
         console.error(`Script generation: panel ${i + 1} of ${newPanels.length} failed:`, err);

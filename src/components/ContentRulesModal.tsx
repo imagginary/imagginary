@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertTriangle, Check, X } from 'lucide-react';
-import { CONTENT_RULES } from '../data/ContentRules';
+import { CONTENT_RULES, SUPPORT_EMAIL } from '../data/ContentRules';
 import InfoModal from './InfoModal';
 
 const LOOK = [
@@ -39,6 +39,10 @@ export default function ContentRulesModal({ onClose }: { onClose: () => void }) 
       </p>
       <p>
         <span className="text-gray-200">On your own computer</span> nothing is checked, so keeping to these rules is up to you.
+      </p>
+      <p>
+        <span className="text-gray-200">To report something,</span> write to {SUPPORT_EMAIL}. Whoever makes what is not
+        allowed can lose their license, and we report sexual content with anyone under 18 to the authorities.
       </p>
     </InfoModal>
   );

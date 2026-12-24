@@ -32,7 +32,10 @@ test('a new description keeps the shot settings and drops edits to the old readi
 });
 
 const names = readFileSync(new URL('../src/services/scriptCharacters.ts', import.meta.url), 'utf8');
-const { addLooks, matchCharacters } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(names))}`);
+const namesUrl = `data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(names))}`;
+const { addLooks, matchCharacters, namesIn, textByName } = await import(namesUrl);
+const scenes = readFileSync(new URL('../src/services/sameScene.ts', import.meta.url), 'utf8').replace("'./scriptCharacters'", JSON.stringify(namesUrl));
+const { earlierPanels } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(scenes))}`);
 
 test('names in a script find the right characters', () => {
   const cast = ['Kane', 'Mara', 'Old Tom', 'Young Tom', 'Élise'].map((name) => ({ name }));
@@ -56,6 +59,32 @@ test('a shot says how its people look, once', () => {
   assert.equal(add(full, ['Nadia', 'Poppy'], looks), full);
   assert.equal(add('An empty road.', [], looks), 'An empty road.');
   assert.equal(add('Las manos de Lucía parten un pan.', ['Lucía'], looks, 'insert shot'), 'Las manos de Lucía parten un pan.');
+});
+
+test('a shot says how its place looks, and an older self keeps her own look', () => {
+  const looks = { Maya: 'about 30, grey T-shirt', 'Maya (older)': '70, white braid, wool coat' }, places = { KITCHEN: 'narrow, back door with a window to the garden.', HALL: 'dark' };
+  const add = (names, place, shotType = 'medium shot') => addLooks({ shotDescription: 'She turns.', shotType, place }, names, looks, places);
+  assert.equal(add(['MAYA (V.O.)'], 'Kitchen'), 'She turns. Maya: about 30, grey T-shirt. KITCHEN: narrow, back door with a window to the garden.');
+  assert.equal(add(['maya (older)'], undefined), 'She turns. Maya (older): 70, white braid, wool coat.');
+  assert.equal(add(['Maya'], 'Kitchen', 'extreme close-up'), 'She turns.');
+  assert.deepEqual(textByName({ Maya: ' tall ', Tom: '', Bo: 3, Al: null }), { Maya: 'tall' });
+  assert.deepEqual(namesIn("Maya's hand on the back door of the old kitchen", ['MAYA', 'Tom', 'OLD KITCHEN', 'Back']), ['MAYA', 'OLD KITCHEN', 'Back']);
+  for (const odd of [null, 'x', ['a'], 5]) assert.deepEqual(textByName(odd), {});
+});
+
+test('a panel from a script follows the finished panels of its scene', () => {
+  const panel = (id, place, people, more = {}) => ({ id, scene: { script: 's', place, people }, generatedImageData: id, styleProfileId: 'ink', shotType: 'medium shot', ...more });
+  const film = [
+    panel('hands', 'kitchen', ['Maya'], { shotType: 'insert shot' }), panel('street', 'street', ['TOM', 'Maya']), panel('fridge', 'kitchen', ['Maya']),
+    panel('door', 'Kitchen', []), panel('next', 'kitchen', ['maya', 'Tom'], { generatedImageData: null }), panel('later', 'kitchen', ['Tom']),
+  ];
+  const seen = (id, panels = film, style = 'ink') => earlierPanels(panels.find((p) => p.id === id), panels, style).map((e) => e.image + (e.samePlace ? '' : ' (elsewhere)'));
+  assert.deepEqual(seen('next'), ['hands', 'fridge', 'door']); // the place, Maya in it, and the latest state of the place
+  assert.deepEqual(seen('street'), ['fridge (elsewhere)', 'later (elsewhere)']); // drawn again: later panels help too
+  assert.deepEqual(seen('hands', film.slice(0, 1)), []);
+  assert.deepEqual(seen('next', film, 'other style'), []);
+  assert.deepEqual(seen('next', film.map((p) => (p.id === 'next' ? p : { ...p, scene: { ...p.scene, script: 'another' } }))), []);
+  assert.deepEqual(earlierPanels({ id: 'x' }, film, 'ink'), []);
 });
 
 const vocabulary = readFileSync(new URL('../src/data/PoseVocabulary.ts', import.meta.url), 'utf8');

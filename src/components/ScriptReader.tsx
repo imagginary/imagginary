@@ -3,6 +3,7 @@ import { X, ScrollText, ChevronLeft, Loader2, AlertCircle } from 'lucide-react';
 import { ScriptShot, Character } from '../types';
 import { ollamaService } from '../services/OllamaService';
 import { addLooks, matchCharacters } from '../services/scriptCharacters';
+import ScriptLooks from './ScriptLooks';
 import ScriptShotCard from './ScriptShotCard';
 
 type ReaderState = 'input' | 'parsing' | 'preview' | 'generating';
@@ -39,6 +40,8 @@ export default function ScriptReader({
   const [readerState, setReaderState] = useState<ReaderState>('input');
   const [scriptText, setScriptText] = useState('');
   const [shots, setShots] = useState<ScriptShot[]>([]);
+  const [looks, setLooks] = useState<Record<string, string>>({});
+  const [places, setPlaces] = useState<Record<string, string>>({});
   const [genProgress, setGenProgress] = useState<{ current: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
@@ -52,6 +55,8 @@ export default function ScriptReader({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
 
+  const isStranger = (name: string) => matchCharacters([name], characters).length === 0;
+
   // ── Parsing ──────────────────────────────────────────────────────────────────
 
   async function handleParseScript() {
@@ -60,7 +65,8 @@ export default function ScriptReader({
     setReaderState('parsing');
 
     try {
-      const parsedShots = await ollamaService.parseScreenplay(scriptText);
+      const reading = await ollamaService.parseScreenplay(scriptText);
+      const parsedShots = reading.shots;
       // Small local models often leave the names out, so then they are looked up separately.
       const extractedNames = parsedShots.some((s) => s.characterNames.length > 0) ? [] : await ollamaService.extractCharacterNames(scriptText);
 
@@ -72,14 +78,13 @@ export default function ScriptReader({
           ...extractedNames.filter((n) => shotText.includes(n.toLowerCase())),
         ])];
 
-        const assignedCharacterIds = matchCharacters(mergedNames, characters).map((c) => c.id);
-
-        // The project's own characters bring their own looks and picture.
-        const strangers = mergedNames.filter((n) => matchCharacters([n], characters).length === 0);
-        return { ...shot, shotDescription: addLooks(shot, strangers, shot.looks ?? {}), characterNames: mergedNames, assignedCharacterIds };
+        return { ...shot, characterNames: mergedNames, assignedCharacterIds: matchCharacters(mergedNames, characters).map((c) => c.id) };
       });
 
       setShots(withAssigned);
+      // The project's own characters bring their own looks and picture.
+      setLooks(Object.fromEntries(Object.entries(reading.looks).filter(([name]) => isStranger(name))));
+      setPlaces(reading.places);
       setReaderState('preview');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Parsing failed');
@@ -115,7 +120,8 @@ export default function ScriptReader({
     setError(null);
 
     try {
-      await onGenerate(shots, (current, total) => {
+      const complete = shots.map((shot) => ({ ...shot, shotDescription: addLooks(shot, shot.characterNames.filter(isStranger), looks, places) }));
+      await onGenerate(complete, (current, total) => {
         if (!cancelledRef.current) setGenProgress({ current, total });
       });
       // onGenerate resolves when all panels are generated — close modal
@@ -232,6 +238,16 @@ export default function ScriptReader({
                 <div className="flex items-start gap-2 px-3 py-2.5 bg-red-950/60 border border-red-800/50 rounded-lg text-sm text-red-300">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{error}</span>
+                </div>
+              )}
+
+              {shots.length > 0 && Object.keys({ ...looks, ...places }).length > 0 && (
+                <div className="bg-gray-900 border border-gray-800 rounded-lg p-3 flex flex-col gap-2">
+                  <p className="text-xs text-gray-400">
+                    <span className="font-semibold text-gray-200">The same in every shot.</span> What your script leaves open was chosen for you. Change it here before drawing.
+                  </p>
+                  <ScriptLooks title="Person" looks={looks} onChange={setLooks} disabled={readerState === 'generating'} />
+                  <ScriptLooks title="Place" looks={places} onChange={setPlaces} disabled={readerState === 'generating'} />
                 </div>
               )}
 

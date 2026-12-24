@@ -181,6 +181,7 @@ export function createLocalSetup({
   modelUrl = MODEL_URL,
   engineUrl = `https://github.com/comfyanonymous/ComfyUI/archive/refs/tags/v${ENGINE_VERSION}.${WIN ? 'zip' : 'tar.gz'}`,
   pythons = pythonCandidates(home),
+  ollama = 'ollama',
   freeBytes = async () => { const s = await fs.promises.statfs(home); return s.bavail * s.bsize; },
   times = {},
 }) {
@@ -283,7 +284,7 @@ export function createLocalSetup({
       // Without models here it has nothing to do yet.
       if (!download && !fs.existsSync(path.join(home, '.ollama', 'models'))) return false;
       const bundled = path.join(resourcesPath, 'bin', WIN ? 'ollama.exe' : 'ollama');
-      const program = fs.existsSync(bundled) ? bundled : 'ollama'; // the Linux app comes without it
+      const program = fs.existsSync(bundled) ? bundled : ollama; // the Linux app comes without it
       const more = WIN ? { OLLAMA_RUNNERS_DIR: path.join(resourcesPath, 'bin', 'lib', 'ollama') } : {};
       try {
         await startService('reader', program, ['serve'], { env: { ...env, ...more, OLLAMA_HOST: `127.0.0.1:${ports.reader}` } }, '/api/tags', wait.readerStart, signal);

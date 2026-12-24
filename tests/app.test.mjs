@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mediaSeconds } from '../supabase/functions/_shared/media.ts';
 import { createCloudClient } from '../public/cloudClient.mjs';
+import { registerCloudHandlers } from '../public/cloudHandlers.mjs';
 import { parseSayVoices, pickSayVoice, versionAtLeast } from '../public/voice.mjs';
 import { backend, serve } from './helpers/backend.mjs';
 import { mp4Header, wav } from './helpers/media.mjs';
@@ -48,6 +49,22 @@ test('built-in voices match language first, then gender', () => {
   assert.equal(pickSayVoice(voices, 'ja-JP', 'male'), null);
   assert.equal(versionAtLeast('edge-tts 7.2.8', '7.4.2'), false);
   assert.equal(versionAtLeast('edge-tts 7.10.0', '7.4.2'), true);
+});
+
+test('a finished panel is uploaded once, however many later panels follow it', async () => {
+  const handlers = {}, sent = [], runs = [];
+  registerCloudHandlers({
+    ipcMain: { handle: (name, fn) => { handlers[name] = fn; }, on: () => {} },
+    config: () => '',
+    cloud: { upload: async (bytes) => { sent.push(bytes.toString()); return `url-${sent.length}`; }, run: async (feature, params) => { runs.push([feature, params]); return Buffer.from('PNG'); } },
+  });
+  const picture = (text) => `data:image/png;base64,${Buffer.from(text).toString('base64')}`;
+  const draw = (earlier, references) => handlers['cloud-character-panel']({ sender: { send() {} } }, { prompt: 'x', width: 1, height: 1, references, earlier });
+  assert.equal((await draw([{ image: picture('one'), samePlace: true }], [])).success, true);
+  await draw([{ image: picture('one'), samePlace: true }, { image: picture('two'), samePlace: false }], [picture('Kane')]);
+  assert.deepEqual(sent.toSorted(), ['Kane', 'one', 'two']);
+  assert.deepEqual(runs[1][1].earlier_panels.map((e) => e.same_place), [true, false]);
+  assert.equal(runs[1][1].earlier_panels[0].url, runs[0][1].earlier_panels[0].url);
 });
 
 test('nothing is sent to the cloud before the user has confirmed that they are an adult', async (t) => {

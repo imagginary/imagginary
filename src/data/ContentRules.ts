@@ -36,6 +36,9 @@ export const CONTENT_RULES = [
   },
 ];
 
+/** Where people can report what breaks the rules. */
+export const SUPPORT_EMAIL = 'support@imagginary.com';
+
 /** True for the server's message about a picture or clip that a content filter refused. */
 export function refusedForContent(message?: string | null): boolean {
   return /content rules/i.test(message ?? '');

@@ -122,6 +122,13 @@ export interface PanelRevision {
   label?: string;
 }
 
+/** What a panel from a script has in common with the others, so that they can be drawn as one film. */
+export interface PanelScene {
+  script: string; // the same for all panels of one reading
+  place?: string;
+  people: string[];
+}
+
 export interface Panel {
   id: string;
   order: number;
@@ -156,6 +163,7 @@ export interface Panel {
   // Aspect ratio override — null means inherit from project.aspectRatioId
   aspectRatioId?: string | null;
   sharedPicture?: SharedPicture;
+  scene?: PanelScene; // set for panels that came from a script
   createdAt: number;
   updatedAt: number;
 }
@@ -291,6 +299,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 // ── Phase 7 — Script Reader ───────────────────────────────────────────────────
 
+/** A script broken down into shots, with one fixed look for everyone and every place in it. */
+export interface ScriptReading {
+  shots: ScriptShot[];
+  looks: Record<string, string>;  // by name of the person
+  places: Record<string, string>; // by name of the place
+}
+
 export interface ScriptShot {
   order: number;
   shotDescription: string;
@@ -303,6 +318,6 @@ export interface ScriptShot {
   timeOfDay: string;            // extracted from scene heading (NIGHT/DAY/DAWN/DUSK)
   characterNames: string[];     // raw names extracted from script
   assignedCharacterIds: string[]; // matched against project.characters
-  looks?: Record<string, string>; // how the script says people look, by name
+  place?: string;               // its name in ScriptReading.places
   edited?: boolean;             // the user changed the description, so the rest may no longer fit it
 }

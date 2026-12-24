@@ -137,12 +137,18 @@ test('a folder with somebody\'s own files is moved aside, never deleted, and its
 });
 
 test('a full disk and a missing Ollama are explained in plain words', only, async (t) => {
-  const p = await localParts(t, { reader: false });
-  const s = await p.make({ freeBytes: async () => 2.5 * 1024 ** 3 }).start({ download: true });
-  assert.equal(s.phase, 'failed');
-  if (!/Ollama/.test(s.error)) assert.match(s.error, /free space/); // this computer has an Ollama of its own
-  assert.ok(p.states.every((x) => !/ENOENT|undefined|\[object/.test(`${x.error} ${x.message}`)));
-  assert.ok(!fs.existsSync(p.model));
+  const plain = (p) => assert.ok(p.states.every((x) => !/ENOENT|undefined|\[object/.test(`${x.error} ${x.message}`)), JSON.stringify(p.states.at(-1)));
+  const full = await localParts(t);
+  const noSpace = await full.make({ freeBytes: async () => 2.5 * 1024 ** 3 }).start({ download: true });
+  assert.equal(noSpace.phase, 'failed');
+  assert.match(noSpace.error, /free space/);
+  assert.ok(!fs.existsSync(full.model));
+  plain(full);
+  const bare = await localParts(t, { reader: false });
+  const noReader = await bare.make().start({ download: true });
+  assert.equal(noReader.phase, 'failed');
+  assert.match(noReader.error, /needs Ollama/);
+  plain(bare);
 });
 
 test('an error page is never kept as a model', only, async (t) => {
