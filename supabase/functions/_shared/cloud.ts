@@ -26,8 +26,11 @@ export interface Deps {
 type Body = Record<string, any>;
 
 const DAY = 24 * 60 * 60 * 1000;
-const DEEPSEEK_MODEL = 'deepseek-flash';
-const GEMINI_MODEL = 'gemini-3.6-flash';
+/** Second choice last. A shot is read for every panel, so it goes to the cheapest model that reads it well. */
+const SCRIPT_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash'];
+const SHOT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash'];
+const MOTION_MODELS = ['gemini-3.6-flash'];
+const LEAST_THINKING: Record<string, string> = { 'gemini-3.8-flash': 'low', 'gemini-3.6-flash': 'minimal', 'gemini-3.5-flash-lite': 'minimal' };
 const CARTESIA_VERSION = '2026-08-14';
 const CARTESIA_MODEL = 'sonic-3.6';
 
@@ -332,48 +335,81 @@ export async function cancel(id: string, account: Account, deps: Deps) {
   return { refunded, balance: await freshBalance(account, deps) };
 }
 
+interface GeminiRequest { feature: string; models: string[]; seconds: number; body: Record<string, any>; tooLong?: string }
+
+/**
+ * Asks the first model, and the next one when Google is too busy or too slow. Google uses what is sent
+ * to train its models unless the key belongs to a project with active billing, so the key must be a paid one.
+ */
+async function askGemini({ feature, models, seconds, body, tooLong }: GeminiRequest, deps: Deps): Promise<string> {
+  const key = need(deps, 'GEMINI_API_KEY', feature);
+  let problem = new CloudError('provider', `${feature} is not available right now`, 502);
+  for (const model of models) {
+    const thinkingConfig = body.generationConfig.thinkingConfig ?? { thinkingLevel: LEAST_THINKING[model] };
+    let status = 0, reply = '';
+    try {
+      const r = await deps.fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({ ...body, generationConfig: { ...body.generationConfig, thinkingConfig } }),
+        signal: AbortSignal.timeout(seconds * 1000),
+      });
+      status = r.status;
+      reply = await r.text();
+    } catch {
+      problem = new CloudError('provider', `${feature} took too long. Please try again.`, 504);
+      continue;
+    }
+    if (status !== 200) {
+      problem = refused(feature, status, reply.slice(0, 200));
+      if (status === 429 || status >= 500) continue;
+      throw problem;
+    }
+    const candidate = JSON.parse(reply).candidates?.[0];
+    if (tooLong && candidate?.finishReason === 'MAX_TOKENS') throw new CloudError('too_long', tooLong);
+    const answer = (candidate?.content?.parts ?? []).filter((x: any) => !x.thought).map((x: any) => x.text ?? '').join('').trim();
+    if (answer) return answer;
+    problem = new CloudError('provider', `${feature} returned nothing`, 502);
+  }
+  throw problem;
+}
+
 async function parse(b: Body, a: Account, deps: Deps) {
-  const key = need(deps, 'DEEPSEEK_API_KEY', 'Cloud script reading');
   const screenplay = b.kind === 'screenplay';
   const system = text(b.system_prompt, 'system_prompt', 24000);
   const user = text(b.text, 'text', screenplay ? 60000 : 4000);
-  await daily(a, 'parse', deps);
-  const r = await deps.fetch('https://api.deepseek.com/chat/completions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: DEEPSEEK_MODEL, thinking: { type: 'disabled' }, response_format: { type: 'json_object' },
-      temperature: 0.2, max_tokens: screenplay ? 8000 : 1000,
-      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-    }),
-  });
-  if (!r.ok) throw refused('Script reading', r.status, (await r.text()).slice(0, 200));
-  const j = await r.json();
-  const content = j.choices?.[0]?.message?.content;
-  if (!content) throw new CloudError('provider', 'Script reading returned nothing', 502);
-  if (j.choices[0].finish_reason === 'length') throw new CloudError('too_long', 'This scene is too long to read in one go. Try a shorter section.');
+  need(deps, 'GEMINI_API_KEY', 'Cloud script reading');
+  await daily(a, screenplay ? 'script' : 'parse', deps);
+  const content = await askGemini({
+    feature: 'Script reading',
+    models: screenplay ? SCRIPT_MODELS : SHOT_MODELS,
+    seconds: screenplay ? 55 : 15, // the app waits two minutes for both models together
+    body: {
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [{ role: 'user', parts: [{ text: user }] }],
+      generationConfig: { responseMimeType: 'application/json', maxOutputTokens: screenplay ? 12000 : 2000 },
+    },
+    tooLong: 'This scene is too long to read in one go. Try a shorter section.',
+  }, deps);
   return { content };
 }
 
 async function describeMotion(b: Body, a: Account, deps: Deps) {
-  const key = need(deps, 'GEMINI_API_KEY', 'Video analysis');
   const frames = (Array.isArray(b.frames) ? b.frames : []).slice(0, 8).filter((f: unknown) => typeof f === 'string' && f.length < 1_500_000);
   if (!frames.length) throw new CloudError('bad_request', 'No video frames were sent');
   const prompt = text(b.prompt, 'prompt', 6000);
+  need(deps, 'GEMINI_API_KEY', 'Video analysis');
   await daily(a, 'describe', deps);
-  const r = await deps.fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify({
+  const description = await askGemini({
+    feature: 'Video analysis',
+    models: MOTION_MODELS,
+    seconds: 100,
+    body: {
       contents: [{ parts: [...frames.map((data: string) => ({ inlineData: { mimeType: 'image/jpeg', data } })), { text: prompt }] }],
       // Thinking counts towards this limit, so leave room for the answer.
-      generationConfig: { maxOutputTokens: 4096, temperature: 0.2 },
-    }),
-  });
-  if (!r.ok) throw refused('Video analysis', r.status, (await r.text()).slice(0, 200));
-  const parts = (await r.json()).candidates?.[0]?.content?.parts ?? [];
-  const description = parts.filter((x: any) => !x.thought).map((x: any) => x.text ?? '').join('').trim();
-  if (!description) throw new CloudError('provider', 'Video analysis returned nothing', 502);
+      generationConfig: { maxOutputTokens: 4096, temperature: 0.2, thinkingConfig: { thinkingLevel: 'medium' } },
+    },
+  }, deps);
   return { description };
 }
 

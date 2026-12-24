@@ -277,6 +277,50 @@ test('reading scripts and videos is free but limited per day', async () => {
   await assert.rejects(describe(), code('daily_limit'));
 });
 
+test('script reading asks a second model when the first is busy or silent, and says so when a scene is too long', async (t) => {
+  const log = t.mock.method(console, 'error', () => {});
+  const b = backend(), { fetch } = b.deps;
+  const read = (kind) => b.call('parse', 'PRO', { kind, system_prompt: 's', text: 't' });
+  const google = (answers) => {
+    const asked = [];
+    b.deps.fetch = async (u, i) => {
+      const model = /models\/([^:]+):/.exec(String(u))?.[1];
+      if (!model) return fetch(u, i);
+      asked.push(model);
+      return answers[Math.min(asked.length, answers.length) - 1]();
+    };
+    return asked;
+  };
+  const says = (text, finishReason = 'STOP') => () => Response.json({ candidates: [{ finishReason, content: { parts: [{ text }] } }] });
+  const status = (n) => () => Response.json({ error: { message: 'sorry' } }, { status: n });
+  const silent = () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
+
+  for (const first of [status(503), status(429), silent, says('')]) {
+    const asked = google([first, says('{"shots":[1]}')]);
+    assert.equal((await read('screenplay')).content, '{"shots":[1]}');
+    assert.deepEqual(asked, ['gemini-3.8-flash', 'gemini-3.6-flash']);
+  }
+  let asked = google([says('{}')]);
+  await read('shot');
+  assert.deepEqual(asked, ['gemini-3.5-flash-lite']);
+  google([silent]);
+  await assert.rejects(read('screenplay'), /took too long/);
+  asked = google([status(402)]);
+  await assert.rejects(read('screenplay'), /on our side/);
+  assert.equal(asked.length, 1); // an empty account will not answer the second time either
+  assert.ok(log.mock.callCount() > 0);
+  google([says('{"shots":[', 'MAX_TOKENS')]);
+  await assert.rejects(read('screenplay'), code('too_long'));
+});
+
+test('whole scripts have their own, lower daily limit', async () => {
+  const b = backend();
+  const read = (kind) => b.call('parse', 'PRO', { kind, system_prompt: 's', text: 't' });
+  for (let i = 0; i < 40; i++) await read('screenplay');
+  await assert.rejects(read('screenplay'), code('daily_limit'));
+  await read('shot');
+});
+
 test('a missing provider key gives a clear error and costs nothing', async () => {
   const b = backend({ env: { ...ENV, FAL_API_KEY: '' } });
   await assert.rejects(b.call('submit', 'PRO', { feature: 'panel', params: PARAMS.panel }), code('not_configured'));
