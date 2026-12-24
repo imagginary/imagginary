@@ -8,6 +8,7 @@ import { CloudFeatureError, runCloudMedia, isCanceled } from './CloudService';
 import { askForLocal } from './localQuestion';
 import type { ProgressFn } from './CloudService';
 import { MAX_REFERENCES } from '../../supabase/functions/_shared/pricing';
+import type { EarlierPanel } from './sameScene';
 import { getComfyUIUrl } from '../config/services';
 import { keepOutside, markRegion } from './regionEdit';
 import { shotText } from './shotText';
@@ -438,7 +439,8 @@ export class ComfyUIService {
     onProgress?: ProgressFn,
     characterIds: string[] = [],
     style?: StyleProfile,
-    shotAngle: string = ''
+    shotAngle: string = '',
+    earlier: EarlierPanel[] = []
   ): Promise<string> {
     const { width, height } = aspectRatio;
     const characters = characterIds.map((id) => characterLibraryService.get(id)).filter((c): c is NonNullable<typeof c> => !!c);
@@ -450,7 +452,8 @@ export class ComfyUIService {
 
     // A trained style needs its own model, which cannot also take reference pictures. The scene is then
     // drawn in that style first, and the characters in it are redrawn from their pictures.
-    const withReferences = references.length > 0;
+    const scene = style?.loraUrl ? [] : earlier.slice(0, MAX_REFERENCES - references.length);
+    const withReferences = references.length + scene.length > 0;
     const twoSteps = withReferences && !!style?.loraUrl;
     const describe = (firstImage: number) => characters.map((c) => {
       const at = pictured.findIndex((r) => r.id === c.id);
@@ -463,7 +466,7 @@ export class ComfyUIService {
     return this.cloudOrLocal(cost, async () => {
       onProgress?.(5, 'Drawing in the cloud…');
       let image = withReferences && !twoSteps
-        ? await runCloudMedia('cloud-character-panel', (api) => api.cloudCharacterPanel({ prompt: text, width, height, references }), onProgress)
+        ? await runCloudMedia('cloud-character-panel', (api) => api.cloudCharacterPanel({ prompt: text, width, height, references, earlier: scene }), onProgress)
         : await runCloudMedia('cloud-panel', (api) => api.cloudPanel({ prompt: text, width, height, loraUrl: style?.loraUrl, loraScale: style?.loraStrength }), onProgress);
       if (twoSteps) {
         const scene = image;
@@ -475,7 +478,7 @@ export class ComfyUIService {
           console.warn('[cloud] the characters could not be matched, keeping the first drawing:', err);
         }
       }
-      telemetryService.track('panel_generated_cloud', { characters: withReferences });
+      telemetryService.track('panel_generated_cloud', { characters: references.length > 0 });
       onProgress?.(100, 'Done');
       return image;
     }, () => this.generateImageLocal(prompt, aspectRatio, onProgress, characterIds, style, shotAngle), onProgress);

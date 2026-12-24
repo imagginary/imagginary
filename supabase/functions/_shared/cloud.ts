@@ -79,7 +79,9 @@ export function withoutSheetWords(prompt: string): string {
 export function scenePrompt(prompt: string): string {
   // "Dutch angle" once gave a hospital with Dutch signs.
   const scene = withoutSheetWords(prompt).replace(/\bdutch (angle|tilt|shot)/gi, 'tilted camera $1');
-  return `${scene}${/[.!?]["'”’]?$/.test(scene) ? '' : '.'} Fill the whole image with this one scene, edge to edge. Do not add captions, titles, panel numbers, notes, arrows, frame borders or signatures. Lettering may appear only on things in the scene, such as signs, in the language of this description unless the setting calls for another.`;
+  // "Navy blue sweatshirt" once turned an ink drawing blue.
+  const grey = /\bblack[- ]and[- ]white\b/i.test(scene) ? ' The whole picture is black, white and grey only: a colour named above just says how light or dark that thing is.' : '';
+  return `${scene}${/[.!?]["'”’]?$/.test(scene) ? '' : '.'}${grey} Fill the whole image with this one scene, edge to edge. Do not add captions, titles, panel numbers, notes, arrows, frame borders or signatures. Lettering may appear only on things in the scene, such as signs, in the language of this description unless the setting calls for another.`;
 }
 
 // ── Accounts ────────────────────────────────────────────────────────────────
@@ -174,6 +176,22 @@ async function measured(url: string, feature: Feature, what: string, deps: Deps)
 const ONE_POSE = 'Image 2 is a pose skeleton. Redraw image 1 so that its main character takes exactly the pose of that skeleton. The skeleton shows only the pose: the character keeps the size and place in the frame that they have in image 1. Keep the same character, clothing, background, lighting, framing and drawing style as image 1. Do not draw the skeleton.';
 const TWO_POSES = 'Image 2 shows the pose skeletons of two people. Redraw image 1 so that its two characters take exactly these poses together: the character on the left of image 1 takes the pose of the left skeleton, and the character on the right takes the pose of the right skeleton. How close they are and where they touch follow the skeletons. Each character stays on their own side and keeps their own face, hair and clothing: do not mix them up, and do not add or remove anyone. Keep the same background, lighting and drawing style as image 1. Do not draw the skeletons.';
 
+const images = (numbers: number[]) => (numbers.length === 1 ? `image ${numbers[0]}` : `images ${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)}`);
+
+/** For the next panel of a scene: `refs` character pictures come first, then finished panels of the scene. */
+function nextPanelPrompt(refs: number, samePlace: boolean[], words: string): string {
+  const all = samePlace.map((_, i) => refs + i + 1), here = all.filter((_, i) => samePlace[i]), elsewhere = all.filter((_, i) => !samePlace[i]);
+  return [
+    refs ? `In ${images(Array.from({ length: refs }, (_, i) => i + 1))} you see reference pictures of characters. Keep their face, hair, build and clothing, but take neither colours nor drawing style from there.` : '',
+    `In ${images(all)} you see ${all.length > 1 ? 'finished panels' : 'a finished panel'} of a film storyboard. Draw the next panel of the same film: a new picture from its own camera position, not a copy of their framing, poses or expressions.`,
+    'People who appear again look exactly the same: same face, same hair, same build, and the same clothes down to colour, collar and sleeves.',
+    here.length ? `The place is the one in ${images(here)}: keep its furniture, doors, windows, walls and light, and everything large that stands there. What is on the left stays on the left and what is on the right stays on the right, unless the description says that we look from the other side.` : '',
+    elsewhere.length ? `What you see in ${images(elsewhere)} is a different place: take only the people from there, and the things they still have with them if the description names them.` : '',
+    'Keep the drawing style and tones of these panels. Where they differ from the following description, the description is right. Show only the people it names.',
+    `The new panel: ${words}`,
+  ].filter(Boolean).join(' ');
+}
+
 async function buildJob(feature: Feature, p: Body, a: Account, deps: Deps): Promise<Job> {
   const { model } = FEATURES[feature];
   switch (feature) {
@@ -189,19 +207,22 @@ async function buildJob(feature: Feature, p: Body, a: Account, deps: Deps): Prom
     }
     case 'character_panel': {
       const refs = (Array.isArray(p.reference_urls) ? p.reference_urls : []).slice(0, MAX_REFERENCES).map((u: unknown) => assertFalUrl(u, 'Character image'));
-      if (!refs.length) throw new CloudError('bad_request', 'A character image is required');
+      const earlier = (Array.isArray(p.earlier_panels) && !p.scene_url ? p.earlier_panels : []).slice(0, MAX_REFERENCES - refs.length)
+        .map((e: any) => ({ url: assertFalUrl(e?.url, 'Earlier panel'), samePlace: e?.same_place === true }));
+      if (!refs.length && !earlier.length) throw new CloudError('bad_request', 'A character image is required');
       const words = scenePrompt(text(p.prompt, 'prompt', 3500));
       // With a finished drawing of the scene (made in a trained style), only its characters are redrawn.
       const scene = p.scene_url ? [assertFalUrl(p.scene_url, 'Scene')] : [];
       const who = refs.length === 1 ? 'the character shown in image 1' : `the characters shown in images 1 to ${refs.length}`;
       const prompt = scene.length
         ? `Image 1 is a finished drawing. ${refs.length === 1 ? 'Image 2 is a reference picture of its character' : `Images 2 to ${refs.length + 1} are reference pictures of its characters`}. Redraw each of these characters in image 1 with exactly the face, age, hair, build and clothing of their reference picture. Keep everything else in image 1 as it is: composition, poses, background, light, and above all its drawing style and its colours. Do not copy the style or the colours of the reference pictures. What image 1 shows: ${words}`
+        : earlier.length ? nextPanelPrompt(refs.length, earlier.map((e: { samePlace: boolean }) => e.samePlace), words)
         : `Create a new picture with ${who}. Keep the face, hair, build and clothing the same as in the reference, but take neither its colours nor its drawing style: the style named below decides those, also whether the picture is black and white. Scene: ${words}`;
       return {
         model, cost: creditCost('character_panel'),
         input: {
           prompt,
-          image_urls: [...scene, ...refs], image_size: cloudSize(p.width, p.height, a.tier === 'studio'), output_format: 'png',
+          image_urls: [...scene, ...refs, ...earlier.map((e: { url: string }) => e.url)], image_size: cloudSize(p.width, p.height, a.tier === 'studio'), output_format: 'png',
         },
       };
     }

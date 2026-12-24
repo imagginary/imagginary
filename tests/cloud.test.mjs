@@ -105,6 +105,23 @@ test('characters in a trained style are redrawn on top of the finished drawing',
   assert.match(input.prompt, /^Image 1 is a finished drawing\. Images 2 to 3 are reference pictures/);
 });
 
+test('the next panel of a scene is drawn with the finished ones in view', async () => {
+  const b = backend(), at = (n) => `${IMG}?${n}`;
+  const draw = async (params) => { await b.call('submit', 'PRO', { feature: 'character_panel', params: { prompt: 'Maya turns to the door', width: 1280, height: 720, ...params } }); return [...b.provider.jobs.values()].at(-1).input; };
+  const earlier_panels = [{ url: at(1), same_place: true }, { url: at(2), same_place: false }, { url: at(3), same_place: true }];
+  const alone = await draw({ earlier_panels });
+  assert.deepEqual(alone.image_urls, [at(1), at(2), at(3)]);
+  assert.match(alone.prompt, /In images 1, 2 and 3 you see finished panels.*The place is the one in images 1 and 3.*in image 2 is a different place.*The new panel: Maya turns to the door\./);
+  assert.equal(credits(b), PRO - 1); // the same price as any panel
+  assert.doesNotMatch(alone.prompt, /black, white and grey/);
+  assert.match((await draw({ earlier_panels, prompt: 'Maya: navy blue sweatshirt. Style: ink, black and white' })).prompt, /Style: ink, black and white\. The whole picture is black, white and grey only/);
+  const both = await draw({ earlier_panels, reference_urls: [at('a'), at('b'), at('c')] });
+  assert.deepEqual(both.image_urls, [at('a'), at('b'), at('c'), at(1), at(2)]); // five at most, characters first
+  assert.match(both.prompt, /^In images 1, 2 and 3 you see reference pictures.*In images 4 and 5 you see finished panels/);
+  await assert.rejects(draw({ earlier_panels: [{ url: 'https://example.com/x.png' }] }), /uploaded file/);
+  await assert.rejects(draw({}), /character image/);
+});
+
 test('a region edit sends the picture and its marked copy, with the words of the user', async () => {
   const b = backend();
   await b.call('submit', 'PRO', { feature: 'inpaint', params: { prompt: 'a black dog on the road', image_url: IMG, marked_url: `${IMG}?marked` } });

@@ -6,6 +6,7 @@
 import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
+import { createHash } from 'crypto';
 import { zipSync } from 'fflate';
 import { CloudError, dataUrlToBuffer, imageType } from './cloudClient.mjs';
 
@@ -44,6 +45,17 @@ export function registerCloudHandlers({
     const bytes = dataUrlToBuffer(data);
     return cloud.upload(bytes, imageType(bytes), name);
   };
+
+  /** A panel is shown again with every later panel of its scene. An upload stays for a day, so once is enough. */
+  const uploaded = new Map(); // picture → { url, at }
+  const uploadPanel = async (data) => {
+    const key = createHash('sha256').update(data).digest('hex');
+    const known = uploaded.get(key);
+    if (known && Date.now() - known.at < 12 * 3600_000) return known.url;
+    const url = await uploadImage(data, 'earlier-panel.png');
+    uploaded.set(key, { url, at: Date.now() });
+    return url;
+  };
   const asPng = (bytes) => `data:${imageType(bytes)};base64,${bytes.toString('base64')}`;
   const asMp4 = (bytes) => `data:video/mp4;base64,${bytes.toString('base64')}`;
   const image = { expectedMs: 12_000, intervalMs: 1000, timeoutMs: 3 * 60_000 };
@@ -70,11 +82,13 @@ export function registerCloudHandlers({
     base64: asPng(await cloud.run('panel', { prompt, width, height, lora_url: loraUrl, lora_scale: loraScale }, { ...image, signal, onProgress: progress })),
   }));
 
-  handle('cloud-character-panel', async ({ prompt, width, height, references, scene }, { progress, signal }) => {
-    const [scene_url, ...reference_urls] = await Promise.all([
-      scene ? uploadImage(scene, 'scene.png') : undefined, ...(references ?? []).map((r, i) => uploadImage(r, `character-${i + 1}.png`)),
+  handle('cloud-character-panel', async ({ prompt, width, height, references, scene, earlier }, { progress, signal }) => {
+    const [scene_url, reference_urls, earlier_panels] = await Promise.all([
+      scene ? uploadImage(scene, 'scene.png') : undefined,
+      Promise.all((references ?? []).map((r, i) => uploadImage(r, `character-${i + 1}.png`))),
+      Promise.all((earlier ?? []).map(async ({ image: picture, samePlace }) => ({ url: await uploadPanel(picture), same_place: samePlace }))),
     ]);
-    return { base64: asPng(await cloud.run('character_panel', { prompt, width, height, reference_urls, scene_url }, { ...image, signal, onProgress: progress })) };
+    return { base64: asPng(await cloud.run('character_panel', { prompt, width, height, reference_urls, scene_url, earlier_panels }, { ...image, signal, onProgress: progress })) };
   });
 
   handle('cloud-inpaint', async ({ imageData, markedData, prompt }, { progress, signal }) => {

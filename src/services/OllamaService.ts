@@ -1,10 +1,11 @@
-import { StructuredPrompt, ScriptShot } from '../types';
+import { StructuredPrompt, ScriptReading, ScriptShot } from '../types';
 import FILM_DICTIONARY, { lookupFilmTerm } from '../data/FilmLanguageDictionary';
 import { getOllamaUrl } from '../config/services';
 import { settingsService } from './SettingsService';
 import { licenseService } from './LicenseService';
 import { CloudFeatureError, runCloud } from './CloudService';
 import { clockTimes } from './shotText';
+import { namesIn, textByName } from './scriptCharacters';
 
 const FALLBACK_MODELS = ['qwen2.5:7b', 'qwen2.5:3b', 'qwen2.5:1.5b', 'llama3.2:3b', 'llama3.1:8b', 'mistral:7b', 'phi3:mini'];
 
@@ -292,14 +293,16 @@ Analyse the script and identify the appropriate number of shots to fully visuali
 Use your judgement — a short scene needs 3-4 shots, a complex multi-beat scene may need up to 12.
 Never pad with unnecessary shots. Never truncate a scene that needs more coverage.
 
-Return a JSON object with two keys: "characters", saying once how each person looks, and "shots", holding the shots in story order:
-{ "characters": { "name": "age, build, hair, clothes and marks, only as far as the script says so" },
+Return a JSON object with three keys: "characters", saying once how each person looks, "places", saying once how each place looks, and "shots", holding the shots in story order:
+{ "characters": { "name": "age, build, hair, clothes and marks — see rule below" },
+  "places": { "short name": "the room or landscape — see rule below" },
   "shots": [
   {
     "order": 1,
     "shotDescription": "one to three sentences that an artist can draw without reading the script — see rule below",
     "shotType": "one of: ${shotTypes}",
     "subject": "who is in the shot and what they are doing",
+    "place": "the name of its place, exactly as under places",
     "background": "setting and environment",
     "mood": "one of: ${moods}",
     "lighting": "one of: ${lighting}",
@@ -311,8 +314,21 @@ Return a JSON object with two keys: "characters", saying once how each person lo
 
 RULE — SHOT DESCRIPTION:
 The artist sees only this text, one shot at a time. So every description says again: the shot type and angle, who is in the picture and what they are doing at this moment, the place, the light and the time of day.
-Name characters by their name. If the script says how a character looks (age, build, hair, clothes, marks), repeat that in every shot they are in.
+Name characters by their name. How they and the place look in general stands under "characters" and "places" and is added to every shot, so leave it out here.
 Describe one single moment, and only what can be seen. No dialogue, sounds, thoughts or camera moves.
+Say what has changed by then and can be seen: a door that opened in an earlier shot is still open.
+Say what people hold or carry at this moment, and what has become of it when they no longer do: on the table, in a pocket, on their head.
+
+RULE — ONE LOOK FOR THE WHOLE SCRIPT:
+Every shot is drawn separately, so the artist needs the same facts each time. Everything the script says about how people and places look goes in. What it leaves open, you decide once: ordinary, fitting the story, and exact enough to draw twice.
+A person: age, build, hair, and their clothes from top to bottom with colours, without prints or lettering. Only what stays the same in every shot: never what they hold, carry or do, or how they feel. For example "woman of about 30, slim, dark hair in a loose bun, plain grey T-shirt, black pyjama trousers, barefoot".
+A place: one or two sentences on the kind of room, its main furniture, where its doors and windows are and where they lead, and where the light comes from. Say what is on the left and what is on the right for someone who looks into it, for example "narrow old kitchen seen from the hall: fridge on the right, counter and sink under a window on the left, wooden back door to the garden at the far end". A large thing that stands there during the scene, such as a parked motorbike, belongs to it too. Nothing that changes during the scene.
+If someone looks clearly different later on (years older, other clothes), give them a second entry such as "Anna (older)" and use that name in those shots.
+
+RULE — CAMERA:
+Keep who and what is in front of or behind someone as the script has it. The shot in which something happens behind a person who has not noticed it yet is seen from the front: write that the person faces us, with their face visible, and that it happens in the background behind their back. For example "Anna faces us and looks down at the letter in her hands; in the background behind her back the gate swings open". Do not make this an over-the-shoulder shot: there the person already looks at it.
+Within one place all shots look from the same side, so that what is on the left stays on the left. Only when the story needs the opposite view, say so in that shot and name what is now left and right.
+In an over-the-shoulder shot the person in the foreground is seen from behind and faces what we look at.
 
 ${RULE_TIME_OF_DAY}
 
@@ -322,21 +338,21 @@ ${RULE_MOOD_GENRE}
 
 Accept any format: standard screenplay (INT./EXT.), Fountain, or plain prose story description.
 
-LANGUAGE: write "shotDescription", "subject", "background" and how the characters look in the language the script itself is written in. A script in Spanish gets Spanish descriptions, a script in Hindi gets Hindi ones. The other values stay in English, exactly as listed.
+LANGUAGE: write "shotDescription", "subject", "background" and how the characters and places look in the language the script itself is written in. A script in Spanish gets Spanish descriptions, a script in Hindi gets Hindi ones. The other values stay in English, exactly as listed.
 Return only the JSON object. No explanation, no markdown, no preamble.`;
   }
 
-  async parseScreenplay(scriptText: string): Promise<ScriptShot[]> {
+  async parseScreenplay(scriptText: string): Promise<ScriptReading> {
     const systemPrompt = this.buildScreenplaySystemPrompt();
     const { content: cloud, error: cloudError } = await this.cloudParse('screenplay', systemPrompt, scriptText);
-    const cloudShots = cloud ? this.parseScreenplayJSON(cloud, scriptText) : null;
-    if (cloudShots) return cloudShots;
+    const reading = cloud ? this.parseScreenplayJSON(cloud, scriptText) : null;
+    if (reading) return reading;
     // A small local model reads even less at once, so it would only return part of the story.
     if (cloudError instanceof CloudFeatureError && cloudError.code === 'too_long') throw cloudError;
 
     try {
       const content = await this.chat(systemPrompt, scriptText, { temperature: TEMP_BALANCED, timeoutMs: 180_000, json: true });
-      return this.parseScreenplayJSON(content, scriptText) ?? this.screenplayFallback(scriptText);
+      return this.parseScreenplayJSON(content, scriptText) ?? { shots: this.screenplayFallback(scriptText), looks: {}, places: {} };
     } catch (error) {
       // Without Ollama, say what went wrong in the cloud, not that Ollama could not be reached.
       if (cloudError) throw cloudError;
@@ -348,12 +364,11 @@ Return only the JSON object. No explanation, no markdown, no preamble.`;
     }
   }
 
-  /** Reads shots from the model's answer, or null when it holds none. */
-  private parseScreenplayJSON(content: string, scriptText: string): ScriptShot[] | null {
+  /** Reads the model's answer, or null when it holds no shots. */
+  private parseScreenplayJSON(content: string, scriptText: string): ScriptReading | null {
     const parsed = extractJSON(content);
     // Asked for {"shots": […]}, but small models also send a bare list, another key or one shot.
-    const reply = (parsed && !Array.isArray(parsed) ? parsed : {}) as { shots?: unknown; characters?: unknown };
-    const looks = (reply.characters && typeof reply.characters === 'object' && !Array.isArray(reply.characters) ? reply.characters : {}) as Record<string, string>;
+    const reply = (parsed && !Array.isArray(parsed) ? parsed : {}) as { shots?: unknown; characters?: unknown; places?: unknown };
     const list = Array.isArray(parsed)
       ? parsed
       : Array.isArray(reply.shots) ? reply.shots
@@ -362,20 +377,22 @@ Return only the JSON object. No explanation, no markdown, no preamble.`;
     const shots = (list as Partial<ScriptShot>[]).filter((x) => x && typeof x === 'object');
     if (shots.length === 0) return null;
     const times = clockTimes(shots.map((shot) => shot.timeOfDay));
-    return shots.map((shot, i) => ({
+    const looks = textByName(reply.characters), places = textByName(reply.places), placeNames = Object.keys(places);
+    return { looks, places, shots: shots.map((shot, i) => ({
       order:               i + 1,
       shotDescription:     shot.shotDescription || shot.subject || scriptText.slice(0, 200),
       timeOfDay:           times[i],
       shotType:            shot.shotType || 'medium shot',
       subject:             shot.subject || 'scene',
+      place:               typeof shot.place === 'string' && shot.place.trim() ? shot.place.trim()
+        : placeNames.length === 1 ? placeNames[0] : namesIn(`${shot.shotDescription ?? ''} ${shot.background ?? ''}`, placeNames)[0],
       background:          shot.background || 'environment',
       mood:                shot.mood || 'dramatic',
       lighting:            shot.lighting || 'natural light',
       angle:               shot.angle || 'eye level',
-      characterNames:      Array.isArray(shot.characterNames) ? shot.characterNames.filter((n) => typeof n === 'string') : [],
+      characterNames:      Array.isArray(shot.characterNames) ? shot.characterNames.filter((n) => typeof n === 'string') : namesIn(shot.shotDescription ?? '', Object.keys(looks)),
       assignedCharacterIds: [],
-      looks,
-    }));
+    })) };
   }
 
   private screenplayFallback(text: string): ScriptShot[] {

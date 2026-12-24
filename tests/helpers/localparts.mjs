@@ -86,7 +86,7 @@ export async function localParts(t, { reader = true } = {}) {
   const states = [], log = [], open = [];
   const make = (more = {}) => {
     const setup = createLocalSetup({
-      home, temp: path.join(home, 'src'), resourcesPath, ports, pythons: [python], engineUrl: `${url}/engine`, modelUrl: `${url}/model`,
+      home, temp: path.join(home, 'src'), resourcesPath, ports, ollama: path.join(home, 'no-ollama'), pythons: [python], engineUrl: `${url}/engine`, modelUrl: `${url}/model`,
       freeBytes: async () => 100 * 1024 ** 3, times: { poll: 20, readerStart: 5000, engineStart: 5000, stall: 3000, retry: 1, update: 0 },
       onChange: (s) => states.push(s), log: (l) => log.push(l), ...more,
     });
