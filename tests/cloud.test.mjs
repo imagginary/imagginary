@@ -113,6 +113,21 @@ test('a region edit sends the picture and its marked copy, with the words of the
   assert.match(input.prompt, /change only what is inside that area: a black dog on the road\./);
 });
 
+test('our server stores nothing of what a customer creates, as the privacy page says', async (t) => {
+  const log = [];
+  for (const kind of ['log', 'warn', 'error']) t.mock.method(console, kind, (...args) => log.push(args.map(String).join(' ')));
+  const b = backend(), secret = 'zebra in the kitchen', { fetch } = b.deps;
+  const stored = () => JSON.stringify([[...b.db.accounts.values()], [...b.db.generations.values()], [...b.db.topups]]) + log.join();
+  await b.call('parse', 'PRO', { kind: 'screenplay', system_prompt: 's', text: secret });
+  const { generation_id } = await b.call('submit', 'PRO', { feature: 'panel', params: { ...PARAMS.panel, prompt: secret } });
+  await b.call('status', 'PRO', { generation_id });
+  // An error reply can repeat what was sent.
+  b.deps.fetch = async (u, i) => (String(u).startsWith('https://queue.fal.run') ? Response.json({ detail: [{ type: 'odd', input: { prompt: secret } }] }, { status: 422 }) : fetch(u, i));
+  await assert.rejects(b.call('submit', 'PRO', { feature: 'panel', params: { ...PARAMS.panel, prompt: secret } }), /refused the request/);
+  assert.equal(b.db.generations.size, 2);
+  assert.ok(!stored().includes('zebra'), stored());
+});
+
 test('providers keep nothing longer than needed: only trained styles stay', async () => {
   const b = backend();
   const sent = () => b.provider.requests.at(-1);

@@ -15,6 +15,7 @@ interface Props {
   drawing: LocalDrawing;
   setup: LocalSetupState;
   onOpenRules: () => void;
+  onOpenPrivacy: () => void;
   onClose: () => void;
 }
 
@@ -98,7 +99,7 @@ function KeyInput({
   );
 }
 
-export default function SettingsModal({ isPro, isStudio = false, drawing, setup, onOpenRules, onClose }: Props) {
+export default function SettingsModal({ isPro, isStudio = false, drawing, setup, onOpenRules, onOpenPrivacy, onClose }: Props) {
   const settings = settingsService.get();
   const [availableCheckpoints, setAvailableCheckpoints] = useState<string[]>([]);
   const [activeCheckpoint, setActiveCheckpoint] = useState(settings.activeCheckpoint ?? '');
@@ -183,9 +184,10 @@ export default function SettingsModal({ isPro, isStudio = false, drawing, setup,
         </div>
 
         <div className="px-5 py-5 space-y-6">
-          <button onClick={onOpenRules} className="text-xs text-imagginary-400 hover:text-imagginary-300 underline underline-offset-2">
-            What you can make
-          </button>
+          <div className="flex gap-4 text-xs text-imagginary-400">
+            <button onClick={onOpenRules} className="hover:text-imagginary-300 underline underline-offset-2">What you can make</button>
+            <button onClick={onOpenPrivacy} className="hover:text-imagginary-300 underline underline-offset-2">Your work and privacy</button>
+          </div>
 
           {/* ── Active Model ── */}
           <div className="space-y-3">

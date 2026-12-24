@@ -11,6 +11,7 @@ interface ActivateLicenseProps {
   currentLicense: License | null;
   onLicenseChange: () => void;
   onClose: () => void;
+  onOpenPrivacy: () => void;
 }
 
 const n = (value: number) => value.toLocaleString('en-US');
@@ -35,7 +36,7 @@ function TierBadge({ tier }: { tier: 'pro' | 'studio' }) {
   );
 }
 
-function CommunityView({ onLicenseChange, onClose }: { onLicenseChange: () => void; onClose: () => void }) {
+function CommunityView({ onLicenseChange, onClose, onOpenPrivacy }: Omit<ActivateLicenseProps, 'currentLicense'>) {
   const [key, setKey] = useState('');
   const [validating, setValidating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -171,7 +172,10 @@ function CommunityView({ onLicenseChange, onClose }: { onLicenseChange: () => vo
           </button>
         </div>
       </div>
-      <p className="text-[11px] text-gray-500 text-center">Pro and Studio are only for people who are 18 or older.</p>
+      <p className="text-[11px] text-gray-500 text-center">
+        Pro and Studio are only for people who are 18 or older.{' · '}
+        <button onClick={onOpenPrivacy} className="underline hover:text-gray-300">Your work and privacy</button>
+      </p>
 
       {/* Divider */}
       <div className="flex items-center gap-3">
@@ -384,7 +388,7 @@ function ActivatedView({ license, onLicenseChange, onClose }: {
   );
 }
 
-export default function ActivateLicense({ currentLicense, onLicenseChange, onClose }: ActivateLicenseProps) {
+export default function ActivateLicense({ currentLicense, onLicenseChange, onClose, onOpenPrivacy }: ActivateLicenseProps) {
   const isActivated = currentLicense !== null;
 
   return (
@@ -419,7 +423,7 @@ export default function ActivateLicense({ currentLicense, onLicenseChange, onClo
               onClose={onClose}
             />
           ) : (
-            <CommunityView onLicenseChange={onLicenseChange} onClose={onClose} />
+            <CommunityView onLicenseChange={onLicenseChange} onClose={onClose} onOpenPrivacy={onOpenPrivacy} />
           )}
         </div>
       </div>
