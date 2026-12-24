@@ -1,21 +1,4 @@
-/**
- * Phase 6B — PoseEditor
- *
- * Full-screen modal for composing a pose sequence and generating a
- * skeleton-guided animation clip for a storyboard panel.
- *
- * Layout:
- *   ┌────────────────────────────────────────────┐
- *   │  Header (title + close)                     │
- *   ├──────────────────┬─────────────────────────┤
- *   │  Left column     │  Right column            │
- *   │  ─────────       │  ──────────              │
- *   │  Pose Library    │  Selected sequence        │
- *   │  (browse grid +  │  timeline +              │
- *   │   text search)   │  animated preview         │
- *   │                  │  + generate button        │
- *   └──────────────────┴─────────────────────────┘
- */
+/** Picks one pose from the library and redraws the panel's character, or its two characters, in it. */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
@@ -23,15 +6,12 @@ import {
   Search,
   Play,
   Pause,
-  Plus,
-  Trash2,
-  ChevronLeft,
-  ChevronRight,
   Loader2,
   Lock,
   Film,
   Sparkles,
   AlertCircle,
+  ArrowLeftRight,
 } from 'lucide-react';
 
 import { Panel } from '../types';
@@ -41,14 +21,13 @@ import {
   PoseKeyframe,
   PoseCategory,
   searchPoses,
-  renderPoseToDataURL,
+  poseFigures,
+  describePose,
+  hasRoles,
   SKELETON_CONNECTIONS,
 } from '../data/PoseVocabulary';
-import {
-  buildKeyframeSequence,
-  expandSequence,
-  matchPoseTemplates,
-} from '../services/PoseEngineService';
+import { buildKeyframeSequence, expandSequence, matchPoseTemplates, poseBoxRatio } from '../services/PoseEngineService';
+import { licenseService, creditCost } from '../services/LicenseService';
 
 // ── Props ────────────────────────────────────────────────────────────────────
 
@@ -59,8 +38,12 @@ interface PoseEditorProps {
   onGenerate: (params: {
     poseTemplateIds: string[];
     description: string;
-    framesPerSegment: number;
+    swapped?: boolean;
   }) => Promise<void>;
+  /** The local pose model is missing: offer the download. */
+  needsModel?: boolean;
+  onModelInstalled?: () => void;
+  onUpgrade?: () => void;
   onClose: () => void;
 }
 
@@ -75,25 +58,27 @@ const CATEGORIES: { id: PoseCategory | 'all'; label: string }[] = [
   { id: 'expressive', label: 'Expressive' },
   { id: 'ground', label: 'Ground' },
   { id: 'cinematic', label: 'Cinematic' },
+  { id: 'duo', label: 'Two people' },
 ];
 
-const FRAMES_OPTIONS = [8, 12, 16, 24];
 
 // ── Stick Figure SVG Renderer ─────────────────────────────────────────────────
 
 interface StickFigureProps {
-  keyframe: PoseKeyframe;
-  width?: number;
+  /** One person, or two from left to right. */
+  figures: PoseKeyframe[];
   height?: number;
   dim?: boolean;
   highlight?: boolean;
 }
 
-function StickFigure({ keyframe, width = 80, height = 108, dim = false, highlight = false }: StickFigureProps) {
-  const joints = keyframe.joints;
+function StickFigure({ figures, height = 108, dim = false, highlight = false }: StickFigureProps) {
+  const width = height * poseBoxRatio(figures.length);
   const opacity = dim ? 0.35 : 1;
-  const lineColor = highlight ? '#c4b5fd' : '#7c3aed';
-  const dotColor = highlight ? '#ddd6fe' : '#a78bfa';
+  // The second person has another colour, so that two people who touch stay easy to tell apart.
+  const colors = highlight
+    ? [{ line: '#c4b5fd', dot: '#ddd6fe' }, { line: '#5eead4', dot: '#99f6e4' }]
+    : [{ line: '#7c3aed', dot: '#a78bfa' }, { line: '#0d9488', dot: '#2dd4bf' }];
 
   return (
     <svg
@@ -103,35 +88,39 @@ function StickFigure({ keyframe, width = 80, height = 108, dim = false, highligh
       style={{ opacity }}
       aria-hidden
     >
-      {SKELETON_CONNECTIONS.map(([a, b]) => {
-        const ja = joints[a];
-        const jb = joints[b];
-        if (!ja || !jb) return null;
-        return (
-          <line
-            key={`${a}-${b}`}
-            x1={(ja.x * width).toFixed(1)}
-            y1={(ja.y * height).toFixed(1)}
-            x2={(jb.x * width).toFixed(1)}
-            y2={(jb.y * height).toFixed(1)}
-            stroke={lineColor}
-            strokeWidth={highlight ? 2.5 : 2}
-            strokeLinecap="round"
-          />
-        );
-      })}
-      {joints.map((j, i) => {
-        if (!j) return null;
-        return (
-          <circle
-            key={i}
-            cx={(j.x * width).toFixed(1)}
-            cy={(j.y * height).toFixed(1)}
-            r={i < 5 ? 3.5 : 2.5}
-            fill={dotColor}
-          />
-        );
-      })}
+      {figures.map(({ joints }, person) => (
+        <g key={person}>
+          {SKELETON_CONNECTIONS.map(([a, b]) => {
+            const ja = joints[a];
+            const jb = joints[b];
+            if (!ja || !jb) return null;
+            return (
+              <line
+                key={`${a}-${b}`}
+                x1={(ja.x * width).toFixed(1)}
+                y1={(ja.y * height).toFixed(1)}
+                x2={(jb.x * width).toFixed(1)}
+                y2={(jb.y * height).toFixed(1)}
+                stroke={colors[person].line}
+                strokeWidth={highlight ? 2.5 : 2}
+                strokeLinecap="round"
+              />
+            );
+          })}
+          {joints.map((j, i) => {
+            if (!j) return null;
+            return (
+              <circle
+                key={i}
+                cx={(j.x * width).toFixed(1)}
+                cy={(j.y * height).toFixed(1)}
+                r={i < 5 ? 3.5 : 2.5}
+                fill={colors[person].dot}
+              />
+            );
+          })}
+        </g>
+      ))}
     </svg>
   );
 }
@@ -148,15 +137,15 @@ function PoseCard({ template, selected, onClick }: PoseCardProps) {
   return (
     <button
       onClick={onClick}
-      title={template.description}
-      className={`relative flex flex-col items-center gap-1 p-2 rounded-lg border transition-all text-left ${
+      title={describePose(template)}
+      className={`${template.partner ? 'col-span-2 ' : ''}relative flex flex-col items-center gap-1 p-2 rounded-lg border transition-all text-left ${
         selected
           ? 'border-violet-500 bg-violet-900/30 shadow-md shadow-violet-900/40'
           : 'border-gray-700 bg-gray-900 hover:border-gray-500 hover:bg-gray-800'
       }`}
     >
-      <div className="w-[80px] h-[108px] flex items-center justify-center">
-        <StickFigure keyframe={template.keyframe} highlight={selected} />
+      <div className="h-[108px] flex items-center justify-center">
+        <StickFigure figures={poseFigures(template)} highlight={selected} />
       </div>
       <span className="text-[10px] text-center text-gray-300 leading-tight line-clamp-2 w-full">
         {template.name}
@@ -210,7 +199,7 @@ function SequencePreview({ frames, fps = 8 }: SequencePreviewProps) {
   return (
     <div className="flex flex-col items-center gap-2">
       <div className="bg-gray-900 border border-gray-700 rounded-lg p-3">
-        <StickFigure keyframe={current} width={100} height={135} highlight />
+        <StickFigure figures={[current]} height={135} highlight />
       </div>
       <div className="flex items-center gap-2">
         <button
@@ -244,15 +233,17 @@ export default function PoseEditor({
   isPro,
   isGenerating,
   onGenerate,
+  needsModel = false,
+  onModelInstalled,
+  onUpgrade,
   onClose,
 }: PoseEditorProps) {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<PoseCategory | 'all'>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [swapped, setSwapped] = useState(false);
   const [description, setDescription] = useState('');
-  const [framesPerSegment, setFramesPerSegment] = useState(12);
   const [autoMatchDone, setAutoMatchDone] = useState(false);
-  const [showControlnetDownload, setShowControlnetDownload] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [downloadMb, setDownloadMb] = useState('0');
   const [isDownloading, setIsDownloading] = useState(false);
@@ -261,7 +252,7 @@ export default function PoseEditor({
   // Derive filtered library
   const filteredPoses = React.useMemo(() => {
     let list = search.trim()
-      ? searchPoses(search, 50)
+      ? searchPoses(search, POSE_VOCABULARY.length)
       : POSE_VOCABULARY;
     if (categoryFilter !== 'all') {
       list = list.filter((p) => p.category === categoryFilter);
@@ -275,7 +266,7 @@ export default function PoseEditor({
     setAutoMatchDone(true);
     const seed = panel.motionDescription || panel.shotDescription;
     if (seed) {
-      const matches = matchPoseTemplates(seed, 2);
+      const matches = matchPoseTemplates(seed, 1, panel.characters.length);
       if (matches.length > 0) {
         setSelectedIds(matches.map((m) => m.id));
         setDescription(seed);
@@ -287,48 +278,25 @@ export default function PoseEditor({
   const previewFrames = React.useMemo(() => {
     if (selectedIds.length === 0) return [];
     const kfs = buildKeyframeSequence(selectedIds);
-    return expandSequence(kfs, Math.min(framesPerSegment, 8)); // keep preview fast
-  }, [selectedIds, framesPerSegment]);
+    return expandSequence(kfs, 8);
+  }, [selectedIds]);
 
   // ── Handlers ────────────────────────────────────────────────────────────────
 
   const togglePose = useCallback((id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
-  }, []);
-
-  const removePose = useCallback((id: string) => {
-    setSelectedIds((prev) => prev.filter((x) => x !== id));
-  }, []);
-
-  const movePose = useCallback((id: string, dir: -1 | 1) => {
-    setSelectedIds((prev) => {
-      const idx = prev.indexOf(id);
-      if (idx === -1) return prev;
-      const next = [...prev];
-      const swap = idx + dir;
-      if (swap < 0 || swap >= next.length) return prev;
-      [next[idx], next[swap]] = [next[swap], next[idx]];
-      return next;
-    });
+    setSelectedIds((prev) => (prev.includes(id) ? [] : [id]));
+    setSwapped(false);
   }, []);
 
   const handleAutoMatch = () => {
     if (!description.trim()) return;
-    const matches = matchPoseTemplates(description, 3);
+    const matches = matchPoseTemplates(description, 1, panel.characters.length);
     setSelectedIds(matches.map((m) => m.id));
+    setSwapped(false);
   };
 
-  const handleGenerate = async () => {
-    if (selectedIds.length === 0) return;
-    try {
-      await onGenerate({ poseTemplateIds: selectedIds, description, framesPerSegment });
-    } catch (err) {
-      if (err instanceof Error && err.message === 'CONTROLNET_NOT_INSTALLED') {
-        setShowControlnetDownload(true);
-      }
-    }
+  const handleGenerate = () => {
+    if (selectedIds.length > 0) onGenerate({ poseTemplateIds: selectedIds, description, swapped });
   };
 
   const handleDownloadControlnet = async () => {
@@ -337,7 +305,7 @@ export default function PoseEditor({
     setDownloadProgress(0);
 
     const cleanup = window.electronAPI?.onControlnetDownloadProgress?.(
-      (data: { pct: number; mb: string }) => {
+      (data) => {
         setDownloadProgress(data.pct);
         setDownloadMb(data.mb);
       }
@@ -346,9 +314,8 @@ export default function PoseEditor({
     try {
       const result = await window.electronAPI?.downloadControlnetOpenpose?.();
       if (result?.success) {
-        setShowControlnetDownload(false);
-        // Retry generation automatically
-        await onGenerate({ poseTemplateIds: selectedIds, description, framesPerSegment });
+        onModelInstalled?.();
+        await onGenerate({ poseTemplateIds: selectedIds, description, swapped });
       } else {
         setDownloadError(result?.error ?? 'Download failed. Please try again.');
       }
@@ -367,6 +334,7 @@ export default function PoseEditor({
     .filter((t): t is PoseTemplate => !!t);
 
   const canGenerate = selectedIds.length > 0 && !isGenerating;
+  const pair = selectedTemplates[0]?.partner ? selectedTemplates[0] : null;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
@@ -381,7 +349,7 @@ export default function PoseEditor({
             <div>
               <h2 className="text-sm font-semibold text-gray-100">Pose Engine</h2>
               <p className="text-[10px] text-gray-500">
-                Compose a skeleton sequence to animate this panel
+                Pick a pose and redraw the panel in it. With two people in the shot, use a pose from “Two people”.
               </p>
             </div>
           </div>
@@ -462,7 +430,7 @@ export default function PoseEditor({
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && handleAutoMatch()}
-                  placeholder="e.g. hero punches then falls to knees"
+                  placeholder="e.g. the woman on the left falls to her knees"
                   className="flex-1 bg-gray-900 border border-gray-700 focus:border-violet-500 rounded-lg px-3 py-1.5 text-xs text-gray-200 placeholder-gray-600 outline-none transition-colors"
                 />
                 <button
@@ -475,92 +443,36 @@ export default function PoseEditor({
               </div>
             </div>
 
-            {/* Selected sequence timeline */}
-            <div className="shrink-0 space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="text-[10px] text-gray-500 uppercase tracking-wider">
-                  Sequence ({selectedTemplates.length} pose{selectedTemplates.length !== 1 ? 's' : ''})
-                </label>
-                {selectedTemplates.length > 0 && (
-                  <button
-                    onClick={() => setSelectedIds([])}
-                    className="text-[10px] text-gray-600 hover:text-red-400 transition-colors"
-                  >
-                    Clear all
-                  </button>
-                )}
-              </div>
-              <div className="flex gap-1.5 flex-wrap min-h-[52px] p-2 bg-gray-900 border border-gray-800 rounded-lg">
-                {selectedTemplates.length === 0 ? (
-                  <span className="text-xs text-gray-700 self-center px-1">
-                    Click poses in the library to add them →
-                  </span>
-                ) : (
-                  selectedTemplates.map((template, idx) => (
-                    <div
-                      key={`${template.id}-${idx}`}
-                      className="flex items-center gap-1 bg-gray-800 border border-gray-700 rounded-lg px-2 py-1"
-                    >
-                      {/* Mini stick figure */}
-                      <StickFigure keyframe={template.keyframe} width={28} height={38} />
-                      <div className="flex flex-col">
-                        <span className="text-[9px] text-gray-300 leading-tight max-w-[56px] truncate">
-                          {template.name}
-                        </span>
-                        <div className="flex items-center gap-0.5 mt-0.5">
-                          <button
-                            onClick={() => movePose(template.id, -1)}
-                            disabled={idx === 0}
-                            className="p-0.5 rounded text-gray-600 hover:text-gray-300 disabled:opacity-20"
-                          >
-                            <ChevronLeft className="w-2.5 h-2.5" />
-                          </button>
-                          <button
-                            onClick={() => movePose(template.id, 1)}
-                            disabled={idx === selectedTemplates.length - 1}
-                            className="p-0.5 rounded text-gray-600 hover:text-gray-300 disabled:opacity-20"
-                          >
-                            <ChevronRight className="w-2.5 h-2.5" />
-                          </button>
-                          <button
-                            onClick={() => removePose(template.id)}
-                            className="p-0.5 rounded text-gray-600 hover:text-red-400"
-                          >
-                            <Trash2 className="w-2.5 h-2.5" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
+            <p className="shrink-0 text-xs text-gray-400">
+              {selectedTemplates[0]
+                ? <><span className="text-gray-200 font-medium">{selectedTemplates[0].name}</span> — {describePose(selectedTemplates[0], swapped)}</>
+                : 'Pick a pose in the library, or describe the action and let the app find one.'}
+            </p>
 
             {/* Animated preview */}
             <div className="flex-1 flex flex-col items-center justify-center min-h-0">
-              <SequencePreview frames={previewFrames} fps={8} />
-            </div>
-
-            {/* Frames-per-segment picker */}
-            <div className="shrink-0 space-y-1">
-              <label className="text-[10px] text-gray-500 uppercase tracking-wider">
-                Smoothness (frames between poses)
-              </label>
-              <div className="flex gap-1">
-                {FRAMES_OPTIONS.map((f) => (
-                  <button
-                    key={f}
-                    onClick={() => setFramesPerSegment(f)}
-                    className={`flex-1 py-1 rounded text-xs font-medium transition-colors ${
-                      framesPerSegment === f
-                        ? 'bg-violet-700 text-white'
-                        : 'bg-gray-800 text-gray-400 hover:bg-gray-700'
-                    }`}
-                  >
-                    {f}
-                  </button>
-                ))}
-              </div>
+              {pair ? (
+                <div className="flex flex-col items-center gap-3">
+                  <div className="bg-gray-900 border border-gray-700 rounded-lg p-3">
+                    <StickFigure figures={poseFigures(pair, swapped)} height={180} highlight />
+                  </div>
+                  {hasRoles(pair) && (
+                    <button
+                      onClick={() => setSwapped((v) => !v)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs font-medium transition-colors"
+                    >
+                      <ArrowLeftRight className="w-3 h-3" />
+                      Swap roles
+                    </button>
+                  )}
+                  <p className="text-xs text-gray-500 text-center max-w-xs">
+                    Both people must already be in the panel. They stay on their side.
+                    {!licenseService.hasCredits(creditCost('pose')) && ' Without credits your own computer draws this, and it often mixes up faces and clothes.'}
+                  </p>
+                </div>
+              ) : (
+                <SequencePreview frames={previewFrames} fps={8} />
+              )}
             </div>
 
             {/* Pro gate / ControlNet download / Generate button */}
@@ -571,18 +483,14 @@ export default function PoseEditor({
                   <span className="text-sm font-semibold">Pro Feature</span>
                 </div>
                 <p className="text-xs text-gray-500 leading-relaxed">
-                  Pose Engine generates ControlNet-guided posed panels.
-                  Upgrade to Pro to unlock pose-driven image generation.
+                  The pose engine redraws your character in the pose you pick.
+                  Upgrade to Pro to use it.
                 </p>
-                <button className="w-full px-4 py-2 bg-imagginary-500 hover:bg-imagginary-400 text-black text-sm font-semibold rounded-lg transition-colors">
+                <button onClick={onUpgrade} className="w-full px-4 py-2 bg-imagginary-500 hover:bg-imagginary-400 text-black text-sm font-semibold rounded-lg transition-colors">
                   Upgrade to Pro — $19/month
                 </button>
               </div>
-            ) : showControlnetDownload && isPro ? (
-              <div className="shrink-0 bg-gray-900 border border-gray-700 rounded-xl p-4 text-center">
-                <p className="text-xs text-red-400">Cloud pose generation failed. Please try again.</p>
-              </div>
-            ) : showControlnetDownload ? (
+            ) : needsModel ? (
               <div className="shrink-0 bg-gray-900 border border-gray-700 rounded-xl p-4 space-y-3">
                 <p className="text-xs font-semibold text-gray-200">OpenPose ControlNet required</p>
                 <p className="text-xs text-gray-500 leading-relaxed">
@@ -635,7 +543,7 @@ export default function PoseEditor({
                 ) : (
                   <>
                     <Sparkles className="w-4 h-4" />
-                    {selectedIds.length === 0 ? 'Select at least one pose' : 'Generate Posed Panel'}
+                    {selectedIds.length === 0 ? 'Pick a pose' : `Redraw in this pose · ${creditCost('pose')} credits`}
                   </>
                 )}
               </button>

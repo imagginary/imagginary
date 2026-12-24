@@ -15,6 +15,9 @@ assets/installer-sidebar.bmp
 # Claude Code session files
 .claude/
 
+# Results of npm run compare-models
+model-comparison/
+
 # Misc
 .DS_Store
 *.log

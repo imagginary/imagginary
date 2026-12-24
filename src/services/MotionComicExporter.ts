@@ -7,31 +7,13 @@ export interface MotionComicExportResult {
   error?: string;
 }
 
-type ElectronAPI = {
-  exportMotionComic: (payload: {
-    panels: MotionComicPanel[];
-    outputPath: string;
-  }) => Promise<MotionComicExportResult>;
-  onMotionComicProgress: (cb: (pct: number) => void) => () => void;
-  showExportDialog: (options: object) => Promise<{ canceled: boolean; filePath?: string }>;
-  openFolder: (path: string) => void;
-};
-
-interface MotionComicPanel {
-  motionClipPath?: string | null;
-  imagePath?: string | null;
-  imageData?: string | null;
-  duration: number;
-  mood?: string | null;
-}
-
 export class MotionComicExporter {
   async export(
     panels: Panel[],
     onProgress?: (pct: number) => void,
   ): Promise<MotionComicExportResult> {
     const eligible = panels.filter(
-      (p) => p.motionClipPath || p.generatedImagePath || p.generatedImageData,
+      (p) => p.lipSyncPath || p.motionClipPath || p.generatedImagePath || p.generatedImageData,
     );
 
     if (eligible.length === 0) {
@@ -42,7 +24,7 @@ export class MotionComicExporter {
       };
     }
 
-    const electronAPI = (window as unknown as { electronAPI?: ElectronAPI }).electronAPI;
+    const electronAPI = window.electronAPI;
 
     if (!electronAPI?.exportMotionComic) {
       return {
@@ -76,7 +58,8 @@ export class MotionComicExporter {
     try {
       const payload = {
         panels: eligible.map((p) => ({
-          motionClipPath: p.motionClipPath ?? null,
+          motionClipPath: p.lipSyncPath ?? p.motionClipPath ?? null,
+          voicePath: p.voicePath ?? null,
           imagePath: p.generatedImagePath ?? null,
           imageData: p.generatedImageData ?? null,
           duration: p.duration,
@@ -91,7 +74,7 @@ export class MotionComicExporter {
         electronAPI.openFolder(result.outputPath);
       }
 
-      return result;
+      return { success: result.success, outputPath: result.outputPath, error: result.error, message: result.success ? 'Motion comic exported' : 'Export failed' };
     } finally {
       cleanup?.();
     }

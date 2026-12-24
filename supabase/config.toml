@@ -19,3 +19,6 @@ verify_jwt = false
 
 [functions.provision-user]
 verify_jwt = false
+
+[functions.cloud]
+verify_jwt = false

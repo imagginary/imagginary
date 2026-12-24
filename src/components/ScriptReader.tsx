@@ -2,14 +2,17 @@ import React, { useState, useRef, useEffect } from 'react';
 import { X, ScrollText, ChevronLeft, Loader2, AlertCircle } from 'lucide-react';
 import { ScriptShot, Character } from '../types';
 import { ollamaService } from '../services/OllamaService';
+import { addLooks, matchCharacters } from '../services/scriptCharacters';
 import ScriptShotCard from './ScriptShotCard';
 
 type ReaderState = 'input' | 'parsing' | 'preview' | 'generating';
 
 interface ScriptReaderProps {
   characters: Character[];
-  isOllamaConnected: boolean;
+  canRead: boolean;
   onGenerate: (shots: ScriptShot[], onProgress: (current: number, total: number) => void) => Promise<void>;
+  /** Stops the panels that are still to be drawn. */
+  onStop: () => void;
   onClose: () => void;
 }
 
@@ -28,8 +31,9 @@ The suspect's hands tighten on the table edge.`;
 
 export default function ScriptReader({
   characters,
-  isOllamaConnected,
+  canRead,
   onGenerate,
+  onStop,
   onClose,
 }: ScriptReaderProps) {
   const [readerState, setReaderState] = useState<ReaderState>('input');
@@ -56,29 +60,23 @@ export default function ScriptReader({
     setReaderState('parsing');
 
     try {
-      // Run parse and character extraction in parallel
-      const [parsedShots, extractedNames] = await Promise.all([
-        ollamaService.parseScreenplay(scriptText),
-        ollamaService.extractCharacterNames(scriptText),
-      ]);
+      const parsedShots = await ollamaService.parseScreenplay(scriptText);
+      // Small local models often leave the names out, so then they are looked up separately.
+      const extractedNames = parsedShots.some((s) => s.characterNames.length > 0) ? [] : await ollamaService.extractCharacterNames(scriptText);
 
-      // Merge extracted names into per-shot characterNames (deduplicated)
-      const allNames = new Set(extractedNames.map((n) => n.toLowerCase()));
-
-      // Match character names against project characters case-insensitively
       const withAssigned: ScriptShot[] = parsedShots.map((shot) => {
         // Combine per-shot names with any from the global extraction that match this shot's text
         const shotText = shot.shotDescription.toLowerCase();
         const mergedNames = [...new Set([
           ...shot.characterNames,
-          ...extractedNames.filter((n) => allNames.has(n.toLowerCase()) && shotText.includes(n.toLowerCase())),
+          ...extractedNames.filter((n) => shotText.includes(n.toLowerCase())),
         ])];
 
-        const assignedCharacterIds = characters
-          .filter((c) => mergedNames.some((n) => n.toLowerCase() === c.name.toLowerCase()))
-          .map((c) => c.id);
+        const assignedCharacterIds = matchCharacters(mergedNames, characters).map((c) => c.id);
 
-        return { ...shot, characterNames: mergedNames, assignedCharacterIds };
+        // The project's own characters bring their own looks and picture.
+        const strangers = mergedNames.filter((n) => matchCharacters([n], characters).length === 0);
+        return { ...shot, shotDescription: addLooks(shot, strangers, shot.looks ?? {}), characterNames: mergedNames, assignedCharacterIds };
       });
 
       setShots(withAssigned);
@@ -171,12 +169,18 @@ export default function ScriptReader({
         {confirmClose && (
           <div className="flex items-center gap-3 px-5 py-3 bg-yellow-950/60 border-b border-yellow-800/40 text-xs text-yellow-200 shrink-0">
             <AlertCircle className="w-4 h-4 text-yellow-400 shrink-0" />
-            <span className="flex-1">Generation is in progress. Close? Panels will continue generating in the background.</span>
+            <span className="flex-1">Panels are still being drawn. Stop here, or close this window and let them finish?</span>
             <button
               onClick={confirmAndClose}
               className="px-2.5 py-1 rounded bg-yellow-600 hover:bg-yellow-500 text-black font-semibold transition-colors"
             >
-              Close
+              Let them finish
+            </button>
+            <button
+              onClick={() => { onStop(); confirmAndClose(); }}
+              className="px-2.5 py-1 rounded hover:bg-gray-700 text-gray-300 transition-colors"
+            >
+              Stop
             </button>
             <button
               onClick={() => setConfirmClose(false)}
@@ -217,7 +221,7 @@ export default function ScriptReader({
           {readerState === 'parsing' && (
             <div className="flex items-center gap-3 mt-4 px-1">
               <Loader2 className="w-4 h-4 text-imagginary-400 animate-spin shrink-0" />
-              <span className="text-sm text-gray-400">Analysing script with Ollama…</span>
+              <span className="text-sm text-gray-400">Reading your script…</span>
             </div>
           )}
 
@@ -301,9 +305,9 @@ export default function ScriptReader({
             {(readerState === 'input' || readerState === 'parsing') && (
               <button
                 onClick={handleParseScript}
-                disabled={!scriptText.trim() || readerState === 'parsing' || !isOllamaConnected}
+                disabled={!scriptText.trim() || readerState === 'parsing' || !canRead}
                 className="flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-semibold bg-imagginary-500 hover:bg-imagginary-400 text-black transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
-                title={!isOllamaConnected ? 'Ollama must be running to parse scripts' : undefined}
+                title={!canRead ? 'The script reader on this computer is not ready yet' : undefined}
               >
                 {readerState === 'parsing' ? (
                   <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Parsing…</>

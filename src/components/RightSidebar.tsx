@@ -1,14 +1,16 @@
 import React, { useMemo } from 'react';
 import { RefreshCw, Download, Zap, Mic } from 'lucide-react';
-import { Panel, Character, StructuredPrompt, StyleProfile } from '../types';
+import { Panel, Character, StructuredPrompt } from '../types';
 import { FILM_DICTIONARY } from '../data/FilmLanguageDictionary';
 import { ASPECT_RATIOS, DEFAULT_ASPECT_RATIO_ID, getAspectRatio, safeGetAspectRatio } from '../data/AspectRatios';
-import { licenseService } from '../services/LicenseService';
+import { creditCost, licenseService } from '../services/LicenseService';
 
 interface RightSidebarProps {
   panel: Panel | null;
   characters: Character[];
   projectAspectRatioId?: string;
+  /** The project uses a style the user trained in the cloud. */
+  ownStyle?: boolean;
   onUpdatePanel: (updates: Partial<Panel>) => void;
   onUpdateStructuredPrompt?: (panelId: string, updates: Partial<StructuredPrompt>) => void;
   onGenerate: () => void;
@@ -16,7 +18,6 @@ interface RightSidebarProps {
   onExportPanel: () => void;
   onExportPanelWithVoice?: () => void;
   isGenerating: boolean;
-  activeStyleProfile?: StyleProfile | null;
 }
 
 // Options sourced from FILM_DICTIONARY — single source of truth
@@ -55,7 +56,8 @@ function SelectField({
       <option value="" disabled>
         {placeholder}
       </option>
-      {options.map((opt) => (
+      {/* The reader sometimes uses its own words. Show them instead of the wrong option. */}
+      {(value && !options.includes(value) ? [value, ...options] : options).map((opt) => (
         <option key={opt} value={opt}>
           {opt}
         </option>
@@ -68,6 +70,7 @@ export default function RightSidebar({
   panel,
   characters,
   projectAspectRatioId,
+  ownStyle,
   onUpdatePanel,
   onUpdateStructuredPrompt,
   onGenerate,
@@ -75,7 +78,6 @@ export default function RightSidebar({
   onExportPanel,
   onExportPanelWithVoice,
   isGenerating,
-  activeStyleProfile,
 }: RightSidebarProps) {
   // Recompute when studio tier changes so newly unlocked ratios appear immediately
   const availableRatios = useMemo(
@@ -171,6 +173,11 @@ export default function RightSidebar({
                 </span>
               </label>
             ))}
+            {ownStyle && panel.characters.length > 0 && (
+              <p className="text-[10px] text-gray-600 pt-1">
+                Characters in your own style are drawn in two steps: {creditCost('panel') + creditCost('character_panel')} credits per panel.
+              </p>
+            )}
           </div>
         )}
       </Section>
@@ -248,14 +255,6 @@ export default function RightSidebar({
           </div>
           <p className="text-[9px] text-gray-700 mt-2">Click any value to edit before generating</p>
         </Section>
-      )}
-
-      {/* Custom style cloud notice */}
-      {activeStyleProfile?.isCustom && (licenseService.isPro() || licenseService.isStudio()) && (
-        <p className="text-xs text-amber-400/70 px-3 pb-1">
-          ✦ Custom styles use local generation for full LoRA quality.
-          Cloud generation uses trigger word only.
-        </p>
       )}
 
       {/* Actions */}

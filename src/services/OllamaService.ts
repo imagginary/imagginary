@@ -3,20 +3,22 @@ import FILM_DICTIONARY, { lookupFilmTerm } from '../data/FilmLanguageDictionary'
 import { getOllamaUrl } from '../config/services';
 import { settingsService } from './SettingsService';
 import { licenseService } from './LicenseService';
+import { CloudFeatureError, runCloud } from './CloudService';
+import { clockTimes } from './shotText';
 
 const FALLBACK_MODELS = ['qwen2.5:7b', 'qwen2.5:3b', 'qwen2.5:1.5b', 'llama3.2:3b', 'llama3.1:8b', 'mistral:7b', 'phi3:mini'];
 
 // Ollama inference temperature settings — tuned per use case
-const TEMP_STRUCTURED = 0.1;  // Deterministic structured JSON output (character names, classification)
+const TEMP_STRUCTURED = 0.1;  // Deterministic structured JSON output (character names)
 const TEMP_BALANCED   = 0.3;  // Balanced — creative but consistent (shot and screenplay parsing)
-const TEMP_CREATIVE   = 0.4;  // Slightly creative — varied output (motion prompt refinement)
 
 // ── Parsing rules — shared across parseShot and parseScreenplay ───────────────
 
 const RULE_TIME_OF_DAY = `CRITICAL RULE — TIME OF DAY:
 Before doing anything else, scan the input for a Fountain scene heading (a line starting with INT. or EXT.).
-If found, extract the time token at the end of the heading (NIGHT, DAY, DAWN, DUSK, MORNING, EVENING, MIDDAY, AFTERNOON, CONTINUOUS, LATER).
+If found, extract the time token at the end of the heading (NIGHT, DAY, DAWN, DUSK, MORNING, EVENING, MIDDAY, AFTERNOON).
 Use that token directly as timeOfDay — do NOT override it with mood, lighting, atmosphere, or context.
+CONTINUOUS, LATER, MOMENTS LATER and SAME are not times of day: use the time of the scene before instead (after a DAWN scene, CONTINUOUS is dawn).
 If no scene heading exists, then infer timeOfDay from context.
 Examples:
   "INT. DETECTIVE'S OFFICE — NIGHT" → timeOfDay: "night"
@@ -40,12 +42,6 @@ const EXTRACT_CHARACTERS_PROMPT =
 `You are a screenplay analyst. Extract character names from script text.
 Return ONLY a JSON array of character name strings. No explanation, no markdown.
 Example: ["KANE", "DETECTIVE", "WOMAN"]`;
-
-const REFINE_MOTION_PROMPT =
-`You are a cinematographer describing camera motion and subject movement.
-Refine the given motion description into a precise, technical prompt for AI video generation.
-Focus on: camera movement direction, speed, subject action, atmospheric elements.
-Return only the refined prompt text, no explanation.`;
 
 // ── Shot-parsing system prompt (built once at module load) ────────────────────
 
@@ -104,6 +100,19 @@ Rules:
    (NIGHT, DAY, DAWN, DUSK, MORNING, EVENING) use it directly — do NOT infer timeOfDay
    from mood, weather, atmosphere, or tone. Only infer when no explicit token is present.`;
 
+/** Finds the JSON in a model's answer: plain, in a code block, or with words around it. */
+export function extractJSON(content: string): unknown {
+  const text = content.replace(/^[\s\S]*?```(?:json)?\s*([\s\S]*?)```[\s\S]*$/i, '$1').trim();
+  const candidates = [text, text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1), text.slice(text.indexOf('['), text.lastIndexOf(']') + 1)];
+  // Try the outermost bracket first, so a list inside an object is not taken for the whole.
+  if (text.indexOf('[') >= 0 && (text.indexOf('{') < 0 || text.indexOf('[') < text.indexOf('{'))) candidates.splice(1, 2, candidates[2], candidates[1]);
+  for (const c of candidates) {
+    if (!c) continue;
+    try { return JSON.parse(c); } catch { /* try the next */ }
+  }
+  return null;
+}
+
 export class OllamaService {
   private availableModel: string | null = null;
   private isConnected = false;
@@ -113,6 +122,7 @@ export class OllamaService {
     return settingsService.getKey('ollamaModel') || this.availableModel || 'qwen2.5:3b';
   }
 
+  /** True if it can read: it runs and has a model. */
   async checkConnection(): Promise<boolean> {
     // In packaged Electron, renderer fetch() is blocked by CSP from file:// origin.
     // Delegate to the main process IPC handler which has no such restriction.
@@ -125,8 +135,8 @@ export class OllamaService {
         }
         // Confirmed connected — discover which model is actually installed
         await this.discoverAvailableModel();
-        this.isConnected = true;
-        return true;
+        this.isConnected = this.availableModel !== null;
+        return this.isConnected;
       } catch {
         this.isConnected = false;
         return false;
@@ -143,8 +153,8 @@ export class OllamaService {
         return false;
       }
       await this.discoverAvailableModel();
-      this.isConnected = true;
-      return true;
+      this.isConnected = this.availableModel !== null;
+      return this.isConnected;
     } catch {
       this.isConnected = false;
       return false;
@@ -205,14 +215,43 @@ export class OllamaService {
     return this.listInstalledModels();
   }
 
-  async parseShot(description: string): Promise<StructuredPrompt> {
-    // Pro/Studio: try DeepSeek cloud first for better quality
-    if (licenseService.isPro() || licenseService.isStudio()) {
-      const cloudResult = await this.parseWithDeepSeek(description, SYSTEM_PROMPT);
-      if (cloudResult) return cloudResult;
-    }
+  /** Sends one chat request to Ollama. With `json`, the model must answer with a JSON object. */
+  private async chat(system: string, user: string, opts: { temperature: number; timeoutMs: number; json?: boolean }): Promise<string> {
+    const response = await fetch(`${getOllamaUrl()}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: this.getModel(),
+        messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+        stream: false,
+        ...(opts.json ? { format: 'json' } : {}),
+        options: { temperature: opts.temperature, top_p: 0.9, num_ctx: 8192 },
+      }),
+      signal: AbortSignal.timeout(opts.timeoutMs),
+    });
+    if (!response.ok) throw new Error('Ollama could not answer. Check that it is running and has a model installed.');
+    return ((await response.json()) as { message?: { content?: string } }).message?.content ?? '';
+  }
 
-    const model = this.getModel();
+  /** A short question to the local model, for helpers such as the motion search. */
+  ask(system: string, user: string, timeoutMs: number): Promise<string> {
+    return this.chat(system, user, { temperature: TEMP_BALANCED, timeoutMs });
+  }
+
+  /** Pro and Studio: reads text in the cloud. Without `content`, Ollama takes over. */
+  private async cloudParse(kind: 'shot' | 'screenplay', systemPrompt: string, text: string): Promise<{ content?: string; error?: unknown }> {
+    if (!licenseService.isPro()) return {};
+    try {
+      return { content: (await runCloud('cloud-parse', (api) => api.cloudParse({ kind, systemPrompt, text }))).content };
+    } catch (err) {
+      console.warn('[script] cloud reading failed, using Ollama:', err);
+      return { error: err };
+    }
+  }
+
+  async parseShot(description: string): Promise<StructuredPrompt> {
+    const { content: cloud } = await this.cloudParse('shot', SYSTEM_PROMPT, description);
+    if (cloud) return this.parseJSON(cloud, description);
 
     const userPrompt =
 `Parse this shot description and return structured JSON.
@@ -224,33 +263,13 @@ ${description}
 Return ONLY valid JSON, no explanation, no markdown:`;
 
     try {
-      const response = await fetch(`${getOllamaUrl()}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user', content: userPrompt },
-          ],
-          stream: false,
-          options: { temperature: TEMP_BALANCED, top_p: 0.9 },
-        }),
-        signal: AbortSignal.timeout(60000),
-      });
-
-      if (!response.ok) {
-        throw new Error('Could not parse shot description. Check that Ollama is running.');
-      }
-
-      const data = await response.json() as { message: { content: string } };
-      const content = data.message?.content ?? '';
-
-      return this.parseJSON(content, description);
+      return this.parseJSON(await this.chat(SYSTEM_PROMPT, userPrompt, { temperature: TEMP_BALANCED, timeoutMs: 60_000, json: true }), description);
     } catch (error) {
       if (error instanceof Error && error.name === 'TimeoutError') {
         throw new Error('Shot parsing timed out. Ollama may be overloaded — please try again.');
       }
+      // A cloud user without Ollama can still draw the shot from their own words.
+      if (licenseService.isPro()) return this.fallbackParse('', description);
       throw error;
     }
   }
@@ -273,11 +292,12 @@ Analyse the script and identify the appropriate number of shots to fully visuali
 Use your judgement — a short scene needs 3-4 shots, a complex multi-beat scene may need up to 12.
 Never pad with unnecessary shots. Never truncate a scene that needs more coverage.
 
-For each shot return a JSON array with this exact structure:
-[
+Return a JSON object with two keys: "characters", saying once how each person looks, and "shots", holding the shots in story order:
+{ "characters": { "name": "age, build, hair, clothes and marks, only as far as the script says so" },
+  "shots": [
   {
     "order": 1,
-    "shotDescription": "complete natural language shot description for storyboard generation",
+    "shotDescription": "one to three sentences that an artist can draw without reading the script — see rule below",
     "shotType": "one of: ${shotTypes}",
     "subject": "who is in the shot and what they are doing",
     "background": "setting and environment",
@@ -287,7 +307,12 @@ For each shot return a JSON array with this exact structure:
     "timeOfDay": "time token from the scene heading — see rule below",
     "characterNames": ["any character names spoken or present in this shot"]
   }
-]
+] }
+
+RULE — SHOT DESCRIPTION:
+The artist sees only this text, one shot at a time. So every description says again: the shot type and angle, who is in the picture and what they are doing at this moment, the place, the light and the time of day.
+Name characters by their name. If the script says how a character looks (age, build, hair, clothes, marks), repeat that in every shot they are in.
+Describe one single moment, and only what can be seen. No dialogue, sounds, thoughts or camera moves.
 
 ${RULE_TIME_OF_DAY}
 
@@ -296,131 +321,61 @@ ${RULE_CHARACTER_COUNT}
 ${RULE_MOOD_GENRE}
 
 Accept any format: standard screenplay (INT./EXT.), Fountain, or plain prose story description.
-Return only the JSON array. No explanation, no markdown, no preamble.`;
+
+LANGUAGE: write "shotDescription", "subject", "background" and how the characters look in the language the script itself is written in. A script in Spanish gets Spanish descriptions, a script in Hindi gets Hindi ones. The other values stay in English, exactly as listed.
+Return only the JSON object. No explanation, no markdown, no preamble.`;
   }
 
   async parseScreenplay(scriptText: string): Promise<ScriptShot[]> {
     const systemPrompt = this.buildScreenplaySystemPrompt();
-
-    // Pro/Studio: try DeepSeek cloud first for better quality
-    if (licenseService.isPro() || licenseService.isStudio()) {
-      const cloudResult = await this.parseScreenplayWithDeepSeek(scriptText, systemPrompt);
-      if (cloudResult && cloudResult.length > 0) return cloudResult;
-    }
-
-    const model = this.getModel();
+    const { content: cloud, error: cloudError } = await this.cloudParse('screenplay', systemPrompt, scriptText);
+    const cloudShots = cloud ? this.parseScreenplayJSON(cloud, scriptText) : null;
+    if (cloudShots) return cloudShots;
+    // A small local model reads even less at once, so it would only return part of the story.
+    if (cloudError instanceof CloudFeatureError && cloudError.code === 'too_long') throw cloudError;
 
     try {
-      const response = await fetch(`${getOllamaUrl()}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: scriptText },
-          ],
-          stream: false,
-          options: { temperature: TEMP_BALANCED, top_p: 0.9 },
-        }),
-        signal: AbortSignal.timeout(120000), // 2 min — full scene parse
-      });
-
-      if (!response.ok) throw new Error('Could not parse screenplay. Check that Ollama is running.');
-
-      const data = await response.json() as { message: { content: string } };
-      return this.parseScreenplayJSON(data.message?.content ?? '', scriptText);
+      const content = await this.chat(systemPrompt, scriptText, { temperature: TEMP_BALANCED, timeoutMs: 180_000, json: true });
+      return this.parseScreenplayJSON(content, scriptText) ?? this.screenplayFallback(scriptText);
     } catch (error) {
+      // Without Ollama, say what went wrong in the cloud, not that Ollama could not be reached.
+      if (cloudError) throw cloudError;
+      if (cloud) throw new Error('No shots were found in this text. Please check it and try again.');
       if (error instanceof Error && error.name === 'TimeoutError') {
         throw new Error('Screenplay parsing timed out. Please try again with a shorter script.');
       }
-      return this.screenplayFallback(scriptText);
+      throw error;
     }
   }
 
-  // ── DeepSeek cloud parsing (Pro/Studio — falls back to Ollama silently) ──────
-
-  private async parseWithDeepSeek(
-    description: string,
-    systemPrompt: string,
-  ): Promise<StructuredPrompt | null> {
-    try {
-      const result = await window.electronAPI?.deepSeekShot?.({ description, systemPrompt });
-      if (!result || result.error) {
-        if (result?.error) console.warn('[DeepSeek] Parse error — falling back to Ollama:', result.error);
-        return null;
-      }
-      return this.validateStructuredPrompt(JSON.parse(result.content));
-    } catch (err) {
-      console.warn('[DeepSeek] Parse error — falling back to Ollama:', err);
-      return null;
-    }
-  }
-
-  private validateStructuredPrompt(raw: any): StructuredPrompt {
-    return {
-      subject:           raw.subject           || '',
-      background:        raw.background        || '',
-      mood:              raw.mood              || '',
-      lighting:          raw.lighting          || '',
-      angle:             raw.angle             || '',
-      shotType:          raw.shotType          || '',
-      timeOfDay:         raw.timeOfDay         || 'day',
-      additionalDetails: raw.additionalDetails || '',
-    };
-  }
-
-  private async parseScreenplayWithDeepSeek(
-    scriptText: string,
-    systemPrompt: string,
-  ): Promise<ScriptShot[] | null> {
-    try {
-      const result = await window.electronAPI?.deepSeekScreenplay?.({ scriptText, systemPrompt });
-      if (!result || result.error) {
-        if (result?.error) console.warn('[DeepSeek] Screenplay parse error — falling back to Ollama:', result.error);
-        return null;
-      }
-      const parsed = JSON.parse(result.content);
-      // DeepSeek may return a bare array or wrap it in an object with any key
-      // (json_object mode has been removed from the handler, but be defensive anyway)
-      const shots = Array.isArray(parsed)
-        ? parsed
-        : (parsed.shots ?? parsed.result ?? parsed.data ?? parsed.screenplay ?? parsed.items
-            ?? Object.values(parsed as Record<string, unknown>).find((v) => Array.isArray(v))
-            ?? []);
-      if (!Array.isArray(shots) || shots.length === 0) return null;
-      return this.parseScreenplayJSON(JSON.stringify(shots), scriptText);
-    } catch (err) {
-      console.warn('[DeepSeek] Screenplay parse error — falling back to Ollama:', err);
-      return null;
-    }
-  }
-
-  private parseScreenplayJSON(content: string, fallbackText: string): ScriptShot[] {
-    let cleaned = content.trim().replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '');
-    const start = cleaned.indexOf('[');
-    const end   = cleaned.lastIndexOf(']');
-    if (start !== -1 && end !== -1) cleaned = cleaned.slice(start, end + 1);
-
-    try {
-      const parsed = JSON.parse(cleaned) as Partial<ScriptShot>[];
-      if (!Array.isArray(parsed) || parsed.length === 0) throw new Error('empty');
-      return parsed.map((shot, i) => ({
-        order:               shot.order ?? i + 1,
-        shotDescription:     shot.shotDescription ?? fallbackText.slice(0, 200),
-        timeOfDay:           shot.timeOfDay ?? 'day',
-        shotType:            shot.shotType ?? 'medium shot',
-        subject:             shot.subject ?? 'scene',
-        background:          shot.background ?? 'environment',
-        mood:                shot.mood ?? 'dramatic',
-        lighting:            shot.lighting ?? 'natural light',
-        angle:               shot.angle ?? 'eye level',
-        characterNames:      Array.isArray(shot.characterNames) ? shot.characterNames : [],
-        assignedCharacterIds: [],
-      }));
-    } catch {
-      return this.screenplayFallback(fallbackText);
-    }
+  /** Reads shots from the model's answer, or null when it holds none. */
+  private parseScreenplayJSON(content: string, scriptText: string): ScriptShot[] | null {
+    const parsed = extractJSON(content);
+    // Asked for {"shots": […]}, but small models also send a bare list, another key or one shot.
+    const reply = (parsed && !Array.isArray(parsed) ? parsed : {}) as { shots?: unknown; characters?: unknown };
+    const looks = (reply.characters && typeof reply.characters === 'object' && !Array.isArray(reply.characters) ? reply.characters : {}) as Record<string, string>;
+    const list = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(reply.shots) ? reply.shots
+      : Object.values((parsed ?? {}) as Record<string, unknown>).find((v) => Array.isArray(v) && v.some((x) => x && typeof x === 'object'))
+        ?? ((parsed as Partial<ScriptShot> | null)?.shotDescription ? [parsed] : []);
+    const shots = (list as Partial<ScriptShot>[]).filter((x) => x && typeof x === 'object');
+    if (shots.length === 0) return null;
+    const times = clockTimes(shots.map((shot) => shot.timeOfDay));
+    return shots.map((shot, i) => ({
+      order:               i + 1,
+      shotDescription:     shot.shotDescription || shot.subject || scriptText.slice(0, 200),
+      timeOfDay:           times[i],
+      shotType:            shot.shotType || 'medium shot',
+      subject:             shot.subject || 'scene',
+      background:          shot.background || 'environment',
+      mood:                shot.mood || 'dramatic',
+      lighting:            shot.lighting || 'natural light',
+      angle:               shot.angle || 'eye level',
+      characterNames:      Array.isArray(shot.characterNames) ? shot.characterNames.filter((n) => typeof n === 'string') : [],
+      assignedCharacterIds: [],
+      looks,
+    }));
   }
 
   private screenplayFallback(text: string): ScriptShot[] {
@@ -453,87 +408,27 @@ Return only the JSON array. No explanation, no markdown, no preamble.`;
    * Lightweight second pass — more reliable than relying on per-shot extraction.
    */
   async extractCharacterNames(scriptText: string): Promise<string[]> {
-    const model = this.getModel();
-
     try {
-      const response = await fetch(`${getOllamaUrl()}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: EXTRACT_CHARACTERS_PROMPT },
-            { role: 'user', content: scriptText },
-          ],
-          stream: false,
-          options: { temperature: TEMP_STRUCTURED, top_p: 0.9 },
-        }),
-        signal: AbortSignal.timeout(30000),
-      });
-
-      if (!response.ok) return [];
-      const data = await response.json() as { message: { content: string } };
-      const raw = (data.message?.content ?? '').trim()
-        .replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '');
-      const start = raw.indexOf('[');
-      const end   = raw.lastIndexOf(']');
-      if (start === -1 || end === -1) return [];
-      const parsed = JSON.parse(raw.slice(start, end + 1)) as unknown;
-      return Array.isArray(parsed) ? (parsed as unknown[]).filter((v): v is string => typeof v === 'string') : [];
+      const parsed = extractJSON(await this.chat(EXTRACT_CHARACTERS_PROMPT, scriptText, { temperature: TEMP_STRUCTURED, timeoutMs: 30_000 }));
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
     } catch {
       return [];
     }
   }
 
-  async refineMotionPrompt(description: string): Promise<string> {
-    const model = this.getModel();
-
-    try {
-      const response = await fetch(`${getOllamaUrl()}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: REFINE_MOTION_PROMPT },
-            { role: 'user', content: description },
-          ],
-          stream: false,
-          options: { temperature: TEMP_CREATIVE, top_p: 0.9 },
-        }),
-        signal: AbortSignal.timeout(30000),
-      });
-
-      if (!response.ok) return description;
-      const data = await response.json() as { message: { content: string } };
-      const refined = (data.message?.content ?? '').trim();
-      return refined || description;
-    } catch {
-      return description; // fallback to raw description
-    }
-  }
-
-  private parseJSON(content: string, fallbackDescription: string): StructuredPrompt {
-    // Strip markdown code blocks if present
-    let cleaned = content.trim();
-    cleaned = cleaned.replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '');
-
-    try {
-      const parsed = JSON.parse(cleaned) as Partial<StructuredPrompt>;
-      return {
-        subject: parsed.subject ?? 'figure in scene',
-        background: parsed.background ?? 'environment',
-        mood: parsed.mood ?? 'dramatic',
-        lighting: parsed.lighting ?? 'natural lighting',
-        angle: parsed.angle ?? 'eye level',
-        shotType: parsed.shotType ?? 'medium shot',
-        timeOfDay: parsed.timeOfDay ?? 'day',
-        additionalDetails: parsed.additionalDetails,
-      };
-    } catch {
-      // Fallback: extract what we can with regex
-      return this.fallbackParse(content, fallbackDescription);
-    }
+  private parseJSON(content: string, description: string): StructuredPrompt {
+    const parsed = extractJSON(content) as Partial<StructuredPrompt> | null;
+    if (!parsed || Array.isArray(parsed) || !Object.keys(parsed).length) return this.fallbackParse(content, description);
+    return {
+      subject: parsed.subject || 'figure in scene',
+      background: parsed.background || 'environment',
+      mood: parsed.mood || 'dramatic',
+      lighting: parsed.lighting || 'natural lighting',
+      angle: parsed.angle || 'eye level',
+      shotType: parsed.shotType || 'medium shot',
+      timeOfDay: parsed.timeOfDay || 'day',
+      additionalDetails: parsed.additionalDetails,
+    };
   }
 
   private fallbackParse(content: string, description: string): StructuredPrompt {

@@ -12,13 +12,14 @@ export interface License {
   activatedAt: number;
   expiresAt: number | null;
   lastValidatedAt: number;
-  lastCreditedAt: number;
 }
 
 export interface CreditBalance {
   subscriptionCredits: number;
   topUpCredits: number;
-  lastCreditedAt: number;
+  nextCreditAt: number | null;   // when the next monthly credits arrive
+  loraRunsUsed: number;          // style trainings used this month (Studio)
+  loraRunsLimit: number;
   tier: LicenseTier;
 }
 export type CameraAngle = string;
@@ -78,6 +79,8 @@ export interface Character {
   multiViewStatus: MultiViewStatus;
   projectId: string;
   createdAt: number;
+  updatedAt?: number;
+  sharedPicture?: SharedPicture;
   // Legacy compatibility — kept so old project files still load
   referenceImages?: Record<string, string>;
   // Phase 9 — 3D Mesh / Turntable (Pro+)
@@ -102,6 +105,15 @@ export interface MeshGenerationProgress {
   error?: string;
 }
 
+/** In a shared project: the name under which the team knows the picture that is here now. */
+export interface SharedPicture {
+  id: string;
+  /** Which local picture the name belongs to. After a redraw it no longer fits, and the new picture gets its own name. */
+  hash: string;
+  /** The teammate's picture is still on its way. */
+  missing?: boolean;
+}
+
 export interface PanelRevision {
   id: string;
   imageData: string;
@@ -120,6 +132,7 @@ export interface Panel {
   shotType: ShotType | null;
   angle: CameraAngle | null;
   mood: Mood | null;
+  ownSettings?: Partial<StructuredPrompt>; // what the user set themself, not what the app read from the description
   characters: string[]; // character ids
   notes: string;
   duration: number; // seconds, 1-10
@@ -142,6 +155,7 @@ export interface Panel {
   styleProfileId?: string | null;
   // Aspect ratio override — null means inherit from project.aspectRatioId
   aspectRatioId?: string | null;
+  sharedPicture?: SharedPicture;
   createdAt: number;
   updatedAt: number;
 }
@@ -163,6 +177,8 @@ export interface StyleProfile {
   trainedAt?: number;
   trainingImageCount?: number;
   loraPath?: string;              // absolute path to .safetensors in userData/loras/
+  loraUrl?: string;               // where the cloud loads the trained style from
+  triggerWord?: string;
 }
 
 export interface Project {
@@ -174,6 +190,8 @@ export interface Project {
   filePath: string | null;
   // Project-level default aspect ratio — panels may override per-panel
   aspectRatioId?: string;
+  /** The last update from a teammate that this project contains (see SharedSession). */
+  sharedStep?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -192,6 +210,8 @@ export interface GenerationProgress {
   message: string;
   error?: string;
   errorLink?: { label: string; url: string };
+  /** Nothing went wrong: drawing on this computer is not ready yet. */
+  waiting?: boolean;
 }
 
 export interface CharacterGenerationProgress {
@@ -215,11 +235,9 @@ export interface MotionClip {
   name: string;
   description: string;
   category: MotionCategory | string;
-  duration: number;
-  thumbnail: string | null;       // base64 SVG data URL rendered from first pose frame
+  thumbnail: string | null;       // base64 SVG data URL rendered from one frame of the movement
   poseSequencePath: string | null; // absolute path to pose_sequence.json (null for starter)
   tags: string[];
-  confidence: number;             // 0-100 quality score
   isStarter?: boolean;
 }
 
@@ -285,4 +303,6 @@ export interface ScriptShot {
   timeOfDay: string;            // extracted from scene heading (NIGHT/DAY/DAWN/DUSK)
   characterNames: string[];     // raw names extracted from script
   assignedCharacterIds: string[]; // matched against project.characters
+  looks?: Record<string, string>; // how the script says people look, by name
+  edited?: boolean;             // the user changed the description, so the rest may no longer fit it
 }

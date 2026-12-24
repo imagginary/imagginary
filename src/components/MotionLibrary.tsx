@@ -21,6 +21,9 @@ import {
 import { MotionClip, MotionCategory, Panel } from '../types';
 import { PoseKeyframe, SKELETON_CONNECTIONS } from '../data/PoseVocabulary';
 import { motionLibraryService } from '../services/MotionLibraryService';
+import { creditCost } from '../services/LicenseService';
+import { isCanceled } from '../services/CloudService';
+import MotionEnginePicker, { motionEngineNote, useMotionEngine } from './MotionEnginePicker';
 import { renderPoseToDataURL, expandSequence } from '../services/PoseEngineService';
 import { ProFeatureGate } from './ProFeatureGate';
 
@@ -65,7 +68,8 @@ const ALL_CATEGORIES: { id: MotionCategory | 'all'; label: string }[] = [
 interface MotionLibraryProps {
   panel: Panel;
   isPro: boolean;
-  comfyuiConnected: boolean;
+  onUseOwnVideo: () => void;
+  onOpenSettings: () => void;
   onApply: (params: { clipId: string; videoData: string }) => void;
   onClose: () => void;
   onUpgrade?: () => void;
@@ -157,16 +161,6 @@ function ClipCard({ clip, selected, onClick }: ClipCardProps) {
           </div>
         )}
 
-        {/* Confidence badge */}
-        <div className="absolute top-1 right-1 px-1 py-0.5 bg-black/60 rounded text-[9px] text-gray-400 backdrop-blur-sm">
-          {clip.confidence}%
-        </div>
-
-        {/* Duration badge */}
-        <div className="absolute bottom-1 left-1 px-1 py-0.5 bg-black/60 rounded text-[9px] text-violet-300 backdrop-blur-sm">
-          {clip.duration}s
-        </div>
-
         {/* Custom badge */}
         {!clip.isStarter && !clip.poseSequencePath?.includes('user_') && (
           <div className="absolute top-1 left-1 px-1 py-0.5 bg-violet-900/80 border border-violet-700/60 rounded text-[9px] text-violet-300 backdrop-blur-sm">
@@ -195,7 +189,8 @@ function ClipCard({ clip, selected, onClick }: ClipCardProps) {
 export default function MotionLibrary({
   panel,
   isPro,
-  comfyuiConnected,
+  onUseOwnVideo,
+  onOpenSettings,
   onApply,
   onClose,
   onUpgrade,
@@ -213,10 +208,7 @@ export default function MotionLibrary({
   const [applyProgress, setApplyProgress] = useState(0);
   const [applyMsg, setApplyMsg] = useState('');
   const [applyError, setApplyError] = useState<string | null>(null);
-  const [motionEngine, setMotionEngine] = useState<'seedance' | 'seedance2' | 'veo'>(
-    () => (localStorage.getItem('motionEngine') as 'seedance' | 'seedance2' | 'veo') || 'seedance'
-  );
-  const [isUploading, setIsUploading] = useState(false);
+  const [motionEngine, setMotionEngine] = useMotionEngine();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const animFrameRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -301,7 +293,7 @@ export default function MotionLibrary({
 
   function handleClose() {
     if (isApplying) {
-      (window.electronAPI as any)?.cancelFalVideo?.();
+      window.electronAPI?.cancelCloud();
     }
     onClose();
   }
@@ -309,63 +301,28 @@ export default function MotionLibrary({
   async function handleApply() {
     setApplyError(null); // clear any previous error before new attempt
     if (!isPro) return;
-    const needsComfyUI = !isPro;
-    if (!selectedClip || !panel.generatedImageData || (needsComfyUI && !comfyuiConnected)) return;
+    if (!selectedClip || !panel.generatedImageData) return;
     setIsApplying(true);
     setApplyProgress(0);
     setApplyMsg('Starting…');
-    const cleanupProgress = window.electronAPI?.onCloudProgress?.(
-      (data: { handler: string; pct: number; msg: string }) => {
-        if (data.handler === 'fal-seedance' || data.handler === 'fal-veo') {
-          setApplyProgress(data.pct);
-          setApplyMsg(data.msg);
-        }
-      }
-    );
     try {
-      const { videoData } = await motionLibraryService.applyClipToCharacter(
+      const videoData = await motionLibraryService.applyClipToCharacter(
         selectedClip.id,
         panel.generatedImageData,
         (pct, msg) => { setApplyProgress(pct); setApplyMsg(msg); },
         motionEngine
       );
       onApply({ clipId: selectedClip.id, videoData });
-      onClose();
     } catch (err) {
-      setApplyError(err instanceof Error ? err.message : 'Generation failed');
+      if (!isCanceled(err)) setApplyError(err instanceof Error ? err.message : 'Generation failed');
     } finally {
-      cleanupProgress?.();
       setIsApplying(false);
-    }
-  }
-
-  async function handleUploadVideo() {
-    if (!isPro) return;
-    const result = await window.electronAPI?.showOpenDialog?.({
-      title: 'Select Reference Video',
-      filters: [{ name: 'Videos', extensions: ['mp4', 'mov', 'avi', 'webm'] }],
-      properties: ['openFile'],
-    });
-    if (result?.canceled || !result?.filePaths?.[0]) return;
-
-    setIsUploading(true);
-    try {
-      const newClip = await motionLibraryService.uploadReferenceVideo(result.filePaths[0]);
-      setClips((prev) => [newClip, ...prev]);
-      setFiltered((prev) => [newClip, ...prev]);
-      setSelectedClip(newClip);
-    } catch (err) {
-      alert(`Upload failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
-    } finally {
-      setIsUploading(false);
     }
   }
 
   const expandedPreview = selectedPoseSeq.length > 0 ? expandSequence(selectedPoseSeq, 4) : [];
   const currentFrame = expandedPreview[previewFrame % Math.max(1, expandedPreview.length)];
-  // Pro/Studio always use Seedance/Veo cloud — comfyuiConnected only required for Community users
-  const canApply = isPro && !!selectedClip && !!panel.generatedImageData && !isApplying
-    && (isPro || comfyuiConnected);
+  const canApply = !!selectedClip && !!panel.generatedImageData && !isApplying;
 
   // Defense-in-depth: Community users should be gated at the toolbar button,
   // but if this modal is somehow opened, show the upgrade prompt.
@@ -375,8 +332,8 @@ export default function MotionLibrary({
         <div className="bg-gray-950 border border-gray-800 rounded-xl max-w-sm w-full mx-4">
           <ProFeatureGate
             feature="Motion Library"
-            description="Browse 40+ cinematic motion clips and apply them to any panel. No local GPU needed."
-            highlight="Cloud-powered via Seedance · ~2 min per clip"
+            description="Browse ready-made character movements and apply one to any panel. No local GPU needed."
+            highlight={`About a minute per clip · ${creditCost('motion')} credits`}
             onUpgrade={() => { onUpgrade?.(); onClose(); }}
             tierRequired="pro"
           />
@@ -400,14 +357,8 @@ export default function MotionLibrary({
           <Film className="w-4 h-4 text-violet-400" />
           <h2 className="text-sm font-semibold text-gray-200">Motion Library</h2>
           <span className="text-[10px] text-gray-600 font-mono">
-            {clips.length} clips{!comfyuiConnected && !isPro && ' · GPU needed to apply'}
+            {clips.length} clips
           </span>
-          {!comfyuiConnected && !isPro && (
-            <div className="flex items-center gap-1.5 px-2 py-0.5 bg-yellow-950/50 border border-yellow-700/40 rounded text-[10px] text-yellow-400">
-              <AlertCircle className="w-3 h-3" />
-              ControlNet + GPU required to apply clips
-            </div>
-          )}
           <button
             onClick={handleClose}
             className="ml-auto p-1.5 rounded text-gray-500 hover:text-gray-300 hover:bg-gray-800 transition-colors"
@@ -488,23 +439,16 @@ export default function MotionLibrary({
               )}
             </div>
 
-            {/* Upload button (Pro only) */}
+            {/* A movement from the user's own video */}
             <div className="px-4 py-3 border-t border-gray-800 shrink-0">
-              {isPro ? (
-                <button
-                  onClick={handleUploadVideo}
-                  disabled={isUploading}
-                  className="flex items-center gap-2 w-full justify-center px-3 py-2 rounded-lg text-xs text-gray-400 hover:text-gray-200 hover:bg-gray-800 border border-gray-700 hover:border-gray-600 transition-colors disabled:opacity-50"
-                >
-                  {isUploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                  {isUploading ? 'Extracting pose…' : 'Upload Reference Video (MP4/MOV)'}
-                </button>
-              ) : (
-                <div className="flex items-center gap-2 w-full justify-center px-3 py-2 rounded-lg text-xs text-gray-600 border border-gray-800 cursor-not-allowed">
-                  <Lock className="w-3 h-3 text-violet-500/40" />
-                  Upload Reference Video — Pro only
-                </div>
-              )}
+              <button
+                onClick={onUseOwnVideo}
+                disabled={isApplying}
+                className="flex items-center gap-2 w-full justify-center px-3 py-2 rounded-lg text-xs text-gray-400 hover:text-gray-200 hover:bg-gray-800 border border-gray-700 hover:border-gray-600 transition-colors disabled:opacity-40"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Use a movement from your own video
+              </button>
             </div>
           </div>
 
@@ -524,8 +468,6 @@ export default function MotionLibrary({
                   <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">{selectedClip.description}</p>
                   <div className="flex flex-wrap gap-1 mt-2">
                     <span className="px-1.5 py-0.5 bg-gray-800 rounded text-[9px] text-gray-400 font-mono">{selectedClip.category}</span>
-                    <span className="px-1.5 py-0.5 bg-gray-800 rounded text-[9px] text-gray-400">{selectedClip.duration}s</span>
-                    <span className="px-1.5 py-0.5 bg-gray-800 rounded text-[9px] text-gray-400">{selectedClip.confidence}% confidence</span>
                     {selectedClip.tags.slice(0, 4).map((tag) => (
                       <span key={tag} className="px-1.5 py-0.5 bg-violet-900/30 border border-violet-800/30 rounded text-[9px] text-violet-400">
                         {tag}
@@ -586,64 +528,7 @@ export default function MotionLibrary({
 
                 {/* Apply panel */}
                 <div className="flex flex-col gap-2 shrink-0">
-                  {!isPro ? (
-                    /* Community gate */
-                    <div className="rounded-xl border border-violet-800/40 bg-violet-950/20 p-4 text-center space-y-2">
-                      <div className="flex items-center justify-center gap-1.5 text-violet-400">
-                        <Lock className="w-4 h-4" />
-                        <span className="text-sm font-semibold">Pro Feature</span>
-                      </div>
-                      <p className="text-xs text-gray-500 leading-relaxed">
-                        Motion generation needs a 14B model (~14 GB) — Pro generates in the cloud in under 60 seconds.
-                      </p>
-                      <button
-                        onClick={() => window.electronAPI?.openExternal?.('https://imagginary.com/upgrade')}
-                        className="w-full px-4 py-2 bg-imagginary-500 hover:bg-imagginary-400 text-black text-sm font-semibold rounded-lg transition-colors"
-                      >
-                        Upgrade to Pro — $19/month
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      {/* Motion engine selector */}
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-gray-500">Engine:</span>
-                        <div className="flex rounded-lg overflow-hidden border border-gray-700">
-                          <button
-                            onClick={() => { setMotionEngine('seedance'); localStorage.setItem('motionEngine', 'seedance'); }}
-                            className={`px-3 py-1.5 text-xs transition-colors ${
-                              motionEngine === 'seedance'
-                                ? 'bg-blue-600 text-white'
-                                : 'bg-gray-900 text-gray-400 hover:text-white'
-                            }`}
-                          >
-                            <div className="font-medium">Seedance 1.5</div>
-                            <div className="text-[10px] opacity-75">~2 min · 35 cr</div>
-                          </button>
-                          <button
-                            onClick={() => { setMotionEngine('seedance2'); localStorage.setItem('motionEngine', 'seedance2'); }}
-                            className={`px-3 py-1.5 text-xs transition-colors border-l border-gray-700 ${
-                              motionEngine === 'seedance2'
-                                ? 'bg-blue-500 text-white'
-                                : 'bg-gray-900 text-gray-400 hover:text-white'
-                            }`}
-                          >
-                            <div className="font-medium">Seedance 2.0 ✦</div>
-                            <div className="text-[10px] opacity-75">~2 min · 160 cr</div>
-                          </button>
-                          <button
-                            onClick={() => { setMotionEngine('veo'); localStorage.setItem('motionEngine', 'veo'); }}
-                            className={`px-3 py-1.5 text-xs transition-colors border-l border-gray-700 ${
-                              motionEngine === 'veo'
-                                ? 'bg-violet-600 text-white'
-                                : 'bg-gray-900 text-gray-400 hover:text-white'
-                            }`}
-                          >
-                            <div className="font-medium">Veo 3.1 ✦</div>
-                            <div className="text-[10px] opacity-75">BYOK · ~1 min</div>
-                          </button>
-                        </div>
-                      </div>
+                      <MotionEnginePicker engine={motionEngine} onChange={setMotionEngine} disabled={isApplying} onOpenSettings={onOpenSettings} />
 
                       {applyError && (
                         <div className="flex items-start gap-2 px-3 py-2 bg-red-950/50 border border-red-800/50 rounded text-xs text-red-400">
@@ -665,15 +550,9 @@ export default function MotionLibrary({
                             />
                           </div>
                           <p className="text-[10px] text-gray-600">
-                            {motionEngine === 'veo' ? 'Veo 3.1 — billed to your Google account' : motionEngine === 'seedance2' ? 'Seedance 2.0 Fast · ~2 min · credits deducted on completion' : 'Seedance 1.5 Pro · ~2 min · credits deducted on completion'}
+                            {motionEngineNote(motionEngine)}
                           </p>
                         </div>
-                      )}
-
-                      {!comfyuiConnected && (
-                        <p className="text-[10px] text-yellow-600 text-center">
-                          ComfyUI + ControlNet required to apply motion clips
-                        </p>
                       )}
 
                       <button
@@ -695,8 +574,6 @@ export default function MotionLibrary({
                           Generate a panel image first to apply motion
                         </p>
                       )}
-                    </>
-                  )}
                 </div>
               </>
             )}

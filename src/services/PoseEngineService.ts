@@ -1,11 +1,7 @@
 /**
- * Phase 6B — PoseEngineService
- *
- * Orchestrates skeleton-guided image animation:
- *   1. Match a natural-language description to PoseTemplate(s)
- *   2. Interpolate a multi-keyframe sequence
- *   3. Build a ComfyUI ControlNet/Wan workflow payload
- *   4. Poll for completion and return a base64 video
+ * Pose engine: finds a pose from a description, draws its skeleton, and redraws the
+ * panel's character in that pose — in the cloud for Pro and Studio, or with the local
+ * OpenPose ControlNet.
  */
 
 import {
@@ -14,10 +10,14 @@ import {
   PoseKeyframe,
   SKELETON_CONNECTIONS,
   searchPoses,
+  poseFigures,
+  describePose,
   Joint,
 } from '../data/PoseVocabulary';
-import { getComfyUIUrl } from '../config/services';
-import { licenseService } from './LicenseService';
+import { licenseService, creditCost } from './LicenseService';
+import { comfyUIService } from './ComfyUIService';
+import { runCloudMedia } from './CloudService';
+import type { ProgressFn } from './CloudService';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -28,12 +28,13 @@ export interface PoseGenerationParams {
   description: string;
   /** Selected pose template IDs (in order). */
   poseTemplateIds: string[];
-  /** Unused — kept for call-site compatibility. */
-  framesPerSegment?: number;
-  /** Progress callback — 0-100. */
-  onProgress?: (pct: number, msg: string) => void;
-  /** Called with the Fal request_id once the job is queued (cloud async path only). */
-  onQueued?: (requestId: string) => void;
+  /** In a pose with two people: the other person does it. */
+  swapped?: boolean;
+  /** What the panel shows. The local engine redraws most of the picture, so it needs to be told. */
+  scene?: string;
+  /** The names and looks of the panel's characters. In a pose with two people they help to keep the two apart. */
+  cast?: string;
+  onProgress?: ProgressFn;
 }
 
 export interface PoseGenerationResult {
@@ -114,10 +115,13 @@ export function expandSequence(
 
 /**
  * Match pose template(s) from a natural-language description.
- * Returns up to `maxResults` templates, ranked by relevance.
+ * Returns up to `maxResults` templates, ranked by relevance. `people` is how many characters the panel has:
+ * one person never gets a pose for two, and with two people those poses come first.
  */
-export function matchPoseTemplates(description: string, maxResults = 3): PoseTemplate[] {
-  return searchPoses(description, maxResults);
+export function matchPoseTemplates(description: string, maxResults = 3, people = 1): PoseTemplate[] {
+  const found = searchPoses(description, POSE_VOCABULARY.length);
+  const pairs = people > 1 ? found.filter((p) => p.partner) : [];
+  return [...pairs, ...found.filter((p) => !p.partner)].slice(0, maxResults);
 }
 
 // ── SVG Renderer ─────────────────────────────────────────────────────────────
@@ -174,328 +178,153 @@ export function renderPoseToDataURL(
 
 // ── ComfyUI Workflow Builder ─────────────────────────────────────────────────
 
-/**
- * Render a single PoseKeyframe as an OpenPose-format PNG data URL.
- * Black background, colored joints and limb lines — compatible with
- * control_v11p_sd15_openpose.pth ControlNet.
- */
-export function renderPoseToOpenposePNG(
-  keyframe: PoseKeyframe,
-  width: number,
-  height: number,
-): string {
+// The pose library uses the 17 COCO joints. The ControlNet was trained on OpenPose's own
+// 18-joint drawing, which adds a neck and uses a fixed colour for every limb and joint.
+// OpenPose counts from the character's own right, which is the left side of the picture.
+const OPENPOSE_FROM_COCO = [0, -1, 5, 7, 9, 6, 8, 10, 11, 13, 15, 12, 14, 16, 1, 2, 3, 4];
+const OPENPOSE_LIMBS: [number, number][] = [
+  [1, 2], [1, 5], [2, 3], [3, 4], [5, 6], [6, 7], [1, 8], [8, 9], [9, 10],
+  [1, 11], [11, 12], [12, 13], [1, 0], [0, 14], [14, 16], [0, 15], [15, 17],
+];
+const OPENPOSE_COLORS = [
+  [255, 0, 0], [255, 85, 0], [255, 170, 0], [255, 255, 0], [170, 255, 0], [85, 255, 0],
+  [0, 255, 0], [0, 255, 85], [0, 255, 170], [0, 255, 255], [0, 170, 255], [0, 85, 255],
+  [0, 0, 255], [85, 0, 255], [170, 0, 255], [255, 0, 255], [255, 0, 170], [255, 0, 85],
+];
+/** Poses are drawn in a box of a fixed shape, so that wide panels do not stretch the body: 3:4 for one person, 4:3 for two. */
+export const poseBoxRatio = (people: number): number => (people > 1 ? 4 / 3 : 3 / 4);
+
+/** Draws a pose as an OpenPose skeleton on black, at the size of the panel. */
+export function renderPoseToOpenposePNG(figures: PoseKeyframe[], width: number, height: number): string {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d')!;
-
-  ctx.fillStyle = '#000000';
+  ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, width, height);
 
-  // COCO 17-joint color palette (matches OpenPose convention)
-  const JOINT_COLORS = [
-    '#FF0000', '#FF5500', '#FFAA00', '#FFE600', '#AAFF00',
-    '#00FF00', '#00FFAA', '#00FFFF', '#00AAFF', '#0055FF',
-    '#5500FF', '#AA00FF', '#FF00AA', '#FF0055', '#FF6600',
-    '#FF9900', '#FFCC00',
-  ];
+  const ratio = poseBoxRatio(figures.length);
+  const boxHeight = Math.min(height, width / ratio);
+  const boxWidth = boxHeight * ratio;
+  const left = (width - boxWidth) / 2;
+  const top = (height - boxHeight) / 2;
 
-  // Draw limb lines first so joint circles render on top
-  ctx.lineWidth = Math.max(2, Math.round(width / 150));
-  SKELETON_CONNECTIONS.forEach(([a, b]) => {
-    const ja = keyframe.joints[a];
-    const jb = keyframe.joints[b];
-    if (!ja || !jb) return;
-    ctx.strokeStyle = JOINT_COLORS[a] ?? '#FFFFFF';
-    ctx.beginPath();
-    ctx.moveTo(ja.x * width, ja.y * height);
-    ctx.lineTo(jb.x * width, jb.y * height);
-    ctx.stroke();
-  });
+  const stick = Math.max(2, boxHeight / 128);
+  ctx.lineCap = 'round';
+  ctx.lineWidth = stick * 2;
 
-  // Draw joint circles
-  const r = Math.max(3, Math.round(width / 100));
-  keyframe.joints.forEach((joint, i) => {
-    if (!joint) return;
-    ctx.fillStyle = JOINT_COLORS[i] ?? '#FFFFFF';
-    ctx.beginPath();
-    ctx.arc(joint.x * width, joint.y * height, r, 0, Math.PI * 2);
-    ctx.fill();
-  });
+  for (const { joints } of figures) {
+    const [ls, rs] = [joints[5], joints[6]];
+    const neck = ls && rs ? { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 } : null;
+    const points = OPENPOSE_FROM_COCO.map((i) => {
+      const joint = i < 0 ? neck : joints[i];
+      return joint ? { x: left + joint.x * boxWidth, y: top + joint.y * boxHeight } : null;
+    });
 
+    OPENPOSE_LIMBS.forEach(([a, b], i) => {
+      const [from, to] = [points[a], points[b]];
+      if (!from || !to) return;
+      ctx.strokeStyle = `rgb(${OPENPOSE_COLORS[i].map((c) => Math.round(c * 0.6)).join(',')})`;
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+    });
+    points.forEach((point, i) => {
+      if (!point) return;
+      ctx.fillStyle = `rgb(${OPENPOSE_COLORS[i].join(',')})`;
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, stick, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
   return canvas.toDataURL('image/png');
 }
 
-/**
- * Build a ComfyUI workflow for single-image pose-controlled generation.
- * Uses DreamShaper 8 (SD1.5) + ControlNet OpenPose — no custom nodes required.
- * Outputs a still image via SaveImage, not video.
- */
-export function buildPoseControlNetWorkflow(
-  panelImageB64: string,
-  poseImageB64: string,
-  prompt: string,
-  seed = Math.floor(Math.random() * 2 ** 32),
-): object {
-  const panelB64 = panelImageB64.replace(/^data:[^;]+;base64,/, '');
-  const poseB64 = poseImageB64.replace(/^data:[^;]+;base64,/, '');
+/** The word "storyboard" stays out: it makes these models draw a page with several small pictures. */
+export function localPosePrompt(pose: string, scene?: string, people = 1): string {
+  // "solo" in the scene of a panel would remove the second person.
+  const place = people > 1 ? scene?.replace(/\bsolo\b,?\s*/gi, '') : scene;
+  return [`(${pose}:1.4)`, people > 1 && '(two people:1.3)', place || 'film still, dramatic light'].filter(Boolean).join(', ').replace(/\bstoryboard( panel| sketch)?\b/gi, 'drawing');
+}
 
+/** ComfyUI workflow: redraw the panel, guided by the skeleton. Core nodes only. */
+export function buildPoseControlNetWorkflow(params: {
+  panelImage: string; // names of images already uploaded to ComfyUI
+  poseImage: string;
+  checkpoint: string;
+  prompt: string;
+  seed?: number;
+}): object {
+  const { panelImage, poseImage, checkpoint, prompt, seed = Math.floor(Math.random() * 2 ** 32) } = params;
   return {
-    '1':  { class_type: 'LoadImageBase64',      inputs: { image: panelB64 } },
-    '2':  { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'dreamshaper_8.safetensors' } },
-    '3':  { class_type: 'CLIPTextEncode',        inputs: { text: prompt, clip: ['2', 1] } },
-    '4':  { class_type: 'CLIPTextEncode',        inputs: { text: 'blurry, bad anatomy, watermark, worst quality, low quality', clip: ['2', 1] } },
-    '5':  { class_type: 'VAEEncode',             inputs: { pixels: ['1', 0], vae: ['2', 2] } },
-    '6':  { class_type: 'LoadImageBase64',        inputs: { image: poseB64 } },
-    '7':  { class_type: 'ControlNetLoader',      inputs: { control_net_name: 'control_v11p_sd15_openpose.pth' } },
-    '8':  { class_type: 'ControlNetApply',       inputs: { conditioning: ['3', 0], control_net: ['7', 0], image: ['6', 0], strength: 0.8 } },
-    '9':  { class_type: 'KSampler',              inputs: { model: ['2', 0], positive: ['8', 0], negative: ['4', 0], latent_image: ['5', 0], seed, steps: 20, cfg: 7, sampler_name: 'euler_ancestral', scheduler: 'karras', denoise: 0.75 } },
-    '10': { class_type: 'VAEDecode',             inputs: { samples: ['9', 0], vae: ['2', 2] } },
-    '11': { class_type: 'SaveImage',             inputs: { filename_prefix: 'imagginary_pose', images: ['10', 0] } },
+    '1':  { class_type: 'LoadImage',              inputs: { image: panelImage } },
+    '2':  { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: checkpoint } },
+    '3':  { class_type: 'CLIPTextEncode',         inputs: { text: prompt, clip: ['2', 1] } },
+    '4':  { class_type: 'CLIPTextEncode',         inputs: { text: 'blurry, bad anatomy, extra limbs, multiple panels, picture frame, watermark, text, worst quality, low quality', clip: ['2', 1] } },
+    '5':  { class_type: 'VAEEncode',              inputs: { pixels: ['1', 0], vae: ['2', 2] } },
+    '6':  { class_type: 'LoadImage',              inputs: { image: poseImage } },
+    '7':  { class_type: 'ControlNetLoader',       inputs: { control_net_name: 'control_v11p_sd15_openpose.pth' } },
+    '8':  { class_type: 'ControlNetApply',        inputs: { conditioning: ['3', 0], control_net: ['7', 0], image: ['6', 0], strength: 1.0 } },
+    '9':  { class_type: 'KSampler',               inputs: { model: ['2', 0], positive: ['8', 0], negative: ['4', 0], latent_image: ['5', 0], seed, steps: 25, cfg: 7, sampler_name: 'euler_ancestral', scheduler: 'karras', denoise: 0.8 } },
+    '10': { class_type: 'VAEDecode',              inputs: { samples: ['9', 0], vae: ['2', 2] } },
+    '11': { class_type: 'SaveImage',              inputs: { filename_prefix: 'imagginary_pose', images: ['10', 0] } },
   };
+}
+
+function imageSize(dataUrl: string): Promise<{ width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+    img.onerror = () => reject(new Error('The panel image could not be read'));
+    img.src = dataUrl;
+  });
 }
 
 // ── Main Service ─────────────────────────────────────────────────────────────
 
 class PoseEngineService {
-  _posePollingInterval: ReturnType<typeof setInterval> | null = null;
+  /** Redraws the panel with its character in the chosen pose. */
+  async generatePoseAnimation({ imageData, description, poseTemplateIds, swapped, scene, cast, onProgress }: PoseGenerationParams): Promise<PoseGenerationResult> {
+    const templates = poseTemplateIds.length > 0
+      ? poseTemplateIds.map((id) => POSE_VOCABULARY.find((p) => p.id === id)).filter((t): t is PoseTemplate => !!t)
+      : matchPoseTemplates(description);
+    if (templates.length === 0) throw new Error('No matching pose found. Try describing the pose differently.');
 
-  // No URL cache — re-fetch the proxy port on every call so a ComfyUI restart
-  // on a different port is picked up immediately without a session restart.
-  private async getComfyBaseUrl(): Promise<string> {
-    if (window.electronAPI?.getComfyUIProxyPort) {
-      const port = await window.electronAPI!.getComfyUIProxyPort();
-      if (port) return `http://127.0.0.1:${port}`;
+    onProgress?.(5, 'Drawing the pose…');
+    const figures = poseFigures(templates[0], swapped);
+    const { width, height } = await imageSize(imageData);
+    const poseImageData = renderPoseToOpenposePNG(figures, width, height);
+    // Only the first pose is drawn, so only its name may describe the picture.
+    const prompt = [description, templates[0].name, describePose(templates[0], swapped)].filter(Boolean).join(', ');
+
+    if (licenseService.hasCredits(creditCost('pose'))) {
+      const who = figures.length > 1 && cast ? ` The characters in image 1: ${cast}.` : '';
+      return { imageData: await runCloudMedia('cloud-pose', (api) => api.cloudPose({ imageData, poseImageData, prompt: prompt + who, people: figures.length }), onProgress) };
     }
-    return getComfyUIUrl();
+    return { imageData: await this.generateLocal(imageData, poseImageData, localPosePrompt(prompt, scene, figures.length), onProgress) };
   }
 
-  /**
-   * Generate a posed panel image.
-   * Pro/Studio → Fal.ai ControlNet cloud (no local model needed).
-   * Community  → local ComfyUI ControlNet OpenPose.
-   */
-  async generatePoseAnimation(params: PoseGenerationParams): Promise<PoseGenerationResult> {
-    const { imageData, description, poseTemplateIds, onProgress } = params;
-
-    if (licenseService.isPro() || licenseService.isStudio()) {
-      return this.generatePoseAnimationCloud(imageData, poseTemplateIds, description, onProgress, params.onQueued);
-    }
-
-    // Community — local ComfyUI path
-    const progress = (pct: number, msg: string) => onProgress?.(pct, msg);
-
-    progress(5, 'Checking ControlNet model…');
+  private async generateLocal(imageData: string, poseImageData: string, prompt: string, onProgress?: ProgressFn): Promise<string> {
+    onProgress?.(8, 'Checking the pose model…');
     const { installed } = await window.electronAPI!.checkControlnetOpenpose();
-    if (!installed) {
-      throw new Error('CONTROLNET_NOT_INSTALLED');
-    }
+    if (!installed) throw new Error('CONTROLNET_NOT_INSTALLED');
+    const checkpoint = await comfyUIService.getSd15Checkpoint();
+    if (!checkpoint) throw new Error('The pose engine needs ComfyUI running with an SD 1.5 model, such as DreamShaper 8.');
 
-    // Resolve templates
-    const selectedIds = poseTemplateIds.length > 0
-      ? poseTemplateIds
-      : matchPoseTemplates(description).map((t) => t.id);
-
-    if (selectedIds.length === 0) {
-      throw new Error('No matching pose templates found. Try describing the pose differently.');
-    }
-
-    progress(10, 'Rendering pose image…');
-
-    const firstTemplate = POSE_VOCABULARY.find((p) => p.id === selectedIds[0]);
-    if (!firstTemplate) throw new Error('Pose template not found.');
-
-    const poseImageDataUrl = renderPoseToOpenposePNG(firstTemplate.keyframe, 512, 512);
-
-    const templateNames = selectedIds
-      .map((id) => POSE_VOCABULARY.find((p) => p.id === id)?.name ?? '')
-      .filter(Boolean)
-      .join(', ');
-    const prompt = [description, templateNames, 'cinematic storyboard, film style']
-      .filter(Boolean)
-      .join(', ');
-
-    progress(20, 'Building ComfyUI workflow…');
-    const workflow = buildPoseControlNetWorkflow(imageData, poseImageDataUrl, prompt);
-
-    progress(25, 'Sending to ComfyUI…');
-    const baseUrl = await this.getComfyBaseUrl();
-    const queueRes = await fetch(`${baseUrl}/prompt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: workflow }),
-    });
-
-    if (!queueRes.ok) {
-      const body = await queueRes.text();
-      throw new Error(`ComfyUI rejected workflow: ${body}`);
-    }
-
-    const { prompt_id } = await queueRes.json() as { prompt_id: string };
-    progress(30, 'Pose generation queued…');
-
-    const imageResult = await this.pollForImage(prompt_id, baseUrl, progress);
-    progress(100, 'Pose complete');
-    return { imageData: imageResult };
+    const stamp = Date.now();
+    const [panelImage, poseImage] = await Promise.all([
+      comfyUIService.uploadImageToComfyUI(imageData, `imagginary_pose_src_${stamp}.png`),
+      comfyUIService.uploadImageToComfyUI(poseImageData, `imagginary_pose_map_${stamp}.png`),
+    ]);
+    const workflow = buildPoseControlNetWorkflow({ panelImage, poseImage, checkpoint, prompt });
+    return comfyUIService.runImageWorkflow(workflow, onProgress);
   }
 
-  /**
-   * Cloud path: upload panel + pose skeleton to Fal storage, run ControlNet SDXL.
-   * Used for Pro/Studio users — no local ComfyUI or model download required.
-   */
-  private async generatePoseAnimationCloud(
-    imageData: string,
-    poseTemplateIds: string[],
-    description: string,
-    onProgress?: (pct: number, msg: string) => void,
-    onQueued?: (requestId: string) => void,
-  ): Promise<PoseGenerationResult> {
-    const progress = (pct: number, msg: string) => onProgress?.(pct, msg);
-
-    progress(10, 'Rendering pose skeleton…');
-
-    const selectedIds = poseTemplateIds.length > 0
-      ? poseTemplateIds
-      : matchPoseTemplates(description).map((t) => t.id);
-
-    if (selectedIds.length === 0) {
-      throw new Error('No matching pose templates found. Try describing the pose differently.');
-    }
-
-    const firstTemplate = POSE_VOCABULARY.find((p) => p.id === selectedIds[0]);
-    if (!firstTemplate) throw new Error('Pose template not found.');
-
-    const poseImageDataUrl = renderPoseToOpenposePNG(firstTemplate.keyframe, 768, 432);
-
-    const templateNames = selectedIds
-      .map((id) => POSE_VOCABULARY.find((p) => p.id === id)?.name ?? '')
-      .filter(Boolean)
-      .join(', ');
-    const prompt = [description, templateNames, 'cinematic storyboard illustration, film style, detailed']
-      .filter(Boolean)
-      .join(', ');
-
-    progress(30, 'Generating posed panel via cloud…');
-
-    const result = await (window.electronAPI as any).falControlnetPose({
-      imageData,
-      poseImageData: poseImageDataUrl,
-      prompt,
-    });
-
-    if (result?.error) throw new Error(result.error);
-
-    if (result?.queued) {
-      onQueued?.(result.request_id);
-      progress(40, 'Pose queued — waiting for result…');
-      return new Promise<PoseGenerationResult>((resolve, reject) => {
-        this._posePollingInterval = setInterval(async () => {
-          try {
-            const pollResult = await (window.electronAPI as any).pollPoseGeneration({
-              status_url: result.status_url,
-              response_url: result.response_url,
-            });
-            if (pollResult?.error) {
-              clearInterval(this._posePollingInterval!);
-              this._posePollingInterval = null;
-              reject(new Error(pollResult.error));
-            } else if (pollResult?.status === 'COMPLETED') {
-              clearInterval(this._posePollingInterval!);
-              this._posePollingInterval = null;
-              progress(100, 'Pose complete');
-              resolve({ imageData: `data:image/png;base64,${pollResult.base64}` });
-            } else if (pollResult?.status === 'FAILED') {
-              clearInterval(this._posePollingInterval!);
-              this._posePollingInterval = null;
-              reject(new Error('Pose generation failed on Fal.ai'));
-            }
-            // IN_QUEUE / IN_PROGRESS — keep polling
-          } catch (err) {
-            clearInterval(this._posePollingInterval!);
-            this._posePollingInterval = null;
-            reject(err);
-          }
-        }, 3000);
-      });
-    }
-
-    // Synchronous fallback (should not happen with async pose)
-    if (!result?.base64 || result.base64.length < 1024) {
-      throw new Error('Cloud pose generation returned invalid image data');
-    }
-    progress(100, 'Pose complete');
-    return { imageData: `data:image/png;base64,${result.base64}` };
-  }
-
-  cancelPoseGeneration(requestId: string): void {
-    if (this._posePollingInterval !== null) {
-      clearInterval(this._posePollingInterval);
-      this._posePollingInterval = null;
-    }
-    (window.electronAPI as any).cancelPoseGeneration?.({ request_id: requestId });
-  }
-
-  /** Poll /history until SaveImage output is ready, return as base64 PNG data URL. */
-  private async pollForImage(
-    promptId: string,
-    baseUrl: string,
-    onProgress: (pct: number, msg: string) => void,
-  ): Promise<string> {
-    const POLL_MS = 2000;
-    const MAX_WAIT = 3 * 60 * 1000;
-    const start = Date.now();
-    let pct = 30;
-
-    while (Date.now() - start < MAX_WAIT) {
-      await new Promise((r) => setTimeout(r, POLL_MS));
-
-      const histRes = await fetch(`${baseUrl}/history/${promptId}`);
-      if (!histRes.ok) continue;
-
-      const hist = await histRes.json() as Record<string, {
-        outputs?: Record<string, { images?: { filename: string; subfolder: string; type: string }[] }>;
-      }>;
-
-      const entry = hist[promptId];
-      if (!entry) {
-        pct = Math.min(pct + 4, 90);
-        onProgress(pct, 'Rendering posed panel…');
-        continue;
-      }
-
-      // Surface ComfyUI-reported errors immediately rather than polling to timeout
-      if ((entry as any).status?.status_str === 'error') {
-        const messages: string[] | undefined = (entry as any).status?.messages;
-        throw new Error(`ComfyUI error: ${messages?.join(' ') ?? 'unknown error'}`);
-      }
-
-      if (!entry?.outputs) {
-        pct = Math.min(pct + 4, 90);
-        onProgress(pct, 'Rendering posed panel…');
-        continue;
-      }
-
-      // Node '11' is SaveImage
-      const imageOutput = entry.outputs['11']?.images?.[0];
-      if (!imageOutput) throw new Error('ComfyUI returned no image output.');
-
-      onProgress(93, 'Downloading result…');
-      const { filename, subfolder, type } = imageOutput;
-      const viewUrl = `${baseUrl}/view?filename=${encodeURIComponent(filename)}&subfolder=${encodeURIComponent(subfolder)}&type=${encodeURIComponent(type)}`;
-
-      const imgRes = await fetch(viewUrl);
-      if (!imgRes.ok) throw new Error(`Failed to fetch image: ${imgRes.statusText}`);
-
-      const blob = await imgRes.blob();
-      return await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = () => reject(new Error('Failed to read image blob'));
-        reader.readAsDataURL(blob);
-      });
-    }
-
-    throw new Error('Pose generation timed out after 3 minutes.');
+  /** Stops the running job. The pending call then fails with a "cancelled" error. */
+  cancel(): void {
+    window.electronAPI?.cancelCloud?.();
+    window.electronAPI?.interruptComfyUI?.();
   }
 }
 

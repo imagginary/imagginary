@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https://analytics.umami.is https://api.sync.so https://fal.run https://queue.fal.run https://storage.fal.ai https://api.meshy.ai https://api.tripo3d.ai https://api.deepseek.com https://api.cartesia.ai https://api.elevenlabs.io; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:*;" />
+    <!-- Keep this the same as the header in electron.mjs: the browser applies both. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self' data: blob: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https://analytics.umami.is https://*.supabase.co wss://*.supabase.co; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:*; media-src 'self' data: blob: file:;" />
     <title>Imagginary</title>
   </head>
   <body class="m-0 p-0 overflow-hidden bg-gray-950">

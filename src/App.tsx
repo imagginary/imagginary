@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import TitleBar from './components/TitleBar';
 import ScriptReader from './components/ScriptReader';
 import StylePicker from './components/StylePicker';
@@ -11,20 +11,31 @@ import VideoTransfer from './components/VideoTransfer';
 import VoiceStudio from './components/VoiceStudio';
 import ActivateLicense from './components/ActivateLicense';
 import SettingsModal from './components/SettingsModal';
+import LocalSetupBar from './components/LocalSetupBar';
+import { useLocalSetup } from './hooks/useLocalSetup';
+import { localDrawing } from './services/localDrawing';
 import SharedStudioPanel from './components/SharedStudioPanel';
 import ShareProjectModal from './components/ShareProjectModal';
 import SharedStudioOnboarding from './components/SharedStudioOnboarding';
 import LoRATrainer from './components/LoRATrainer';
 import { sharedStudioService, SharedStudioEvent, SharedStudioConnectionStatus } from './services/SharedStudioService';
+import { missingPictures } from './services/sharedProject';
+import OpenInvite, { WaitingForTeam } from './components/OpenInvite';
 import ShotInput, { ShotConstraints } from './components/ShotInput';
 import CharacterLibrary from './components/CharacterLibrary';
 import RightSidebar from './components/RightSidebar';
-import { licenseService, CREDIT_COSTS } from './services/LicenseService';
+import { licenseService } from './services/LicenseService';
+import { isCanceled } from './services/CloudService';
+import { audioSeconds } from './services/LipSyncService';
+import { useCredits } from './hooks/useCredits';
 import { getTier, TIER_COLORS } from './utils/tierColors';
 import { telemetryService } from './services/TelemetryService';
 import { settingsService } from './services/SettingsService';
 import { ollamaService } from './services/OllamaService';
 import { comfyUIService } from './services/ComfyUIService';
+import type { MotionEngine } from './services/ComfyUIService';
+import { keptSettings, ownSettings } from './services/shotText';
+import type { OwnSettings } from './services/shotText';
 import { characterLibraryService } from './services/CharacterLibraryService';
 import { animaticExporter } from './services/AnimaticExporter';
 import { productionExporter } from './services/ProductionExporter';
@@ -112,160 +123,6 @@ function createEmptyPanel(order: number): Panel {
   };
 }
 
-interface ElectronAPI {
-  // Project persistence
-  saveProject: (data: unknown, filePath: string) => Promise<{ success: boolean; error?: string }>;
-  loadProject: (filePath: string) => Promise<{ success: boolean; data?: Project; error?: string }>;
-  showSaveDialog: (opts: object) => Promise<{ canceled: boolean; filePath?: string }>;
-  showOpenDialog: (opts: object) => Promise<{ canceled: boolean; filePaths?: string[] }>;
-  showExportDialog: (opts: object) => Promise<{ canceled: boolean; filePath?: string }>;
-
-  // Image / video
-  saveImage: (base64: string, fileName: string) => Promise<{ success: boolean; filePath?: string; error?: string }>;
-  readImage: (filePath: string) => Promise<{ success: boolean; base64?: string; error?: string }>;
-  saveVideo: (base64: string, fileName: string) => Promise<{ success: boolean; filePath?: string; error?: string }>;
-
-  // Production Pack exports
-  exportPDF: (base64Data: string) => Promise<{ success: boolean; canceled?: boolean; error?: string }>;
-  exportFCPXML: (xmlString: string) => Promise<{ success: boolean; canceled?: boolean; error?: string }>;
-
-  // Animatic export
-  exportAnimatic: (panelList: unknown[], outputPath: string) => Promise<{ success: boolean; error?: string }>;
-  onAnimaticProgress: (cb: (percent: number) => void) => () => void;
-
-  // Motion Comic export
-  exportMotionComic: (payload: unknown) => Promise<{ success: boolean; error?: string }>;
-  onMotionComicProgress: (cb: (pct: number) => void) => () => void;
-
-  // Pose Engine / ControlNet
-  onPoseAnimationProgress: (cb: (data: { pct: number; msg: string }) => void) => () => void;
-  checkControlnetOpenpose: () => Promise<{ installed: boolean }>;
-  downloadControlnetOpenpose: () => Promise<{ success: boolean; error?: string }>;
-  onControlnetDownloadProgress: (cb: (data: { pct: number; msg: string }) => void) => () => void;
-
-  // ComfyUI
-  deleteComfyInputFile: (filename: string) => Promise<{ success: boolean; error?: string }>;
-  interruptComfyUI: () => Promise<{ success: boolean; error?: string }>;
-
-  // App info
-  getAppDataPath: () => Promise<string>;
-  openFolder: (path: string) => Promise<void>;
-  openExternal: (url: string) => Promise<void>;
-
-  // Bundled engine / model downloads
-  getServiceLaunchStatus: () => Promise<{ autoStartAttempted: boolean; ollama: boolean; comfyui: boolean; modelPresent: boolean }>;
-  downloadModels: () => Promise<{ success: boolean; cached?: boolean; error?: string }>;
-  onDownloadModelProgress: (cb: (data: { pct: number; downloaded: number; total: number }) => void) => () => void;
-  downloadProModel: () => Promise<{ success: boolean; cached?: boolean; error?: string }>;
-  onProModelProgress: (cb: (data: { pct: number; downloaded: number; total: number }) => void) => () => void;
-  downloadAbsoluteReality: () => Promise<{ success: boolean; cached?: boolean; error?: string }>;
-  onAbsoluteRealityProgress: (cb: (data: { pct: number; downloaded: number; total: number }) => void) => () => void;
-
-  // Service health checks
-  checkOllama: () => Promise<{ ok: boolean }>;
-  checkComfyUI: () => Promise<{ ok: boolean }>;
-  getComfyUIProxyPort: () => Promise<number>;
-
-  // System info
-  getSystemMemory: () => Promise<{ totalMem: number; freeMem: number }>;
-
-  // Motion Library
-  getMotionLibraryIndex: () => Promise<{ success: boolean; clips?: unknown[]; error?: string }>;
-  getMotionClipSequence: (clipId: string) => Promise<{ success: boolean; sequence?: unknown; error?: string }>;
-  applyMotionClip: (params: unknown) => Promise<{ success: boolean; error?: string }>;
-  extractVideoPose: (videoPath: string) => Promise<{ success: boolean; error?: string }>;
-  onMotionClipProgress: (cb: (data: { pct: number; msg: string }) => void) => () => void;
-
-  // Video Transfer
-  validateTransferVideo: (filePath: string) => Promise<{ success: boolean; duration?: number; frameCount?: number; error?: string }>;
-  extractTransferPoses: (filePath: string) => Promise<{ success: boolean; sequence?: unknown; sequencePath?: string; tempDir?: string; frameCount?: number; duration?: number; usedSynthetic?: boolean; error?: string }>;
-  cleanupTransferFrames: (tempDir: string) => Promise<{ success: boolean; error?: string }>;
-  onTransferPoseProgress: (cb: (data: { pct: number; msg: string }) => void) => () => void;
-  analyzeVideoMotion: (params: { videoPath: string }) => Promise<{ success?: boolean; motionDescription?: string; error?: string }>;
-
-  // Credits
-  getCredits: () => Promise<{ subscriptionCredits: number; topUpCredits: number }>;
-  spendCredits: (cost: number) => Promise<{ success: boolean; error?: string }>;
-  setCredits: (bal: number) => Promise<{ success: boolean }>;
-  resetCredits: () => Promise<{ success: boolean }>;
-
-  // License / Dodo Payments
-  validateLicense: (key: string) => Promise<{ success: boolean; tier?: string; error?: string }>;
-  getLicense: () => Promise<{ tier: string; key?: string } | null>;
-  saveLicense: (license: unknown) => Promise<{ success: boolean }>;
-  clearLicense: () => Promise<{ success: boolean }>;
-  openCheckout: (tier: string) => Promise<void>;
-  openCustomerPortal: () => Promise<void>;
-  validateTopup: (code: string) => Promise<{ success: boolean; credits?: number; error?: string }>;
-  openTopupCheckout: (pack: string) => Promise<void>;
-
-  // Voice Layer
-  checkCoquiTTS: () => Promise<{ installed: boolean }>;
-  getVoiceLibrary: () => Promise<{ success: boolean; voices?: unknown[]; error?: string }>;
-  getVoiceSample: (voiceId: string) => Promise<{ success: boolean; audioBase64?: string; error?: string }>;
-  generateVoice: (params: { text: string; voiceId: string; speed?: number }) => Promise<{ success: boolean; audioPath?: string; error?: string }>;
-  installCoquiTTS: () => Promise<{ success: boolean; error?: string }>;
-  cloneVoice: (params: { audioPath: string; voiceName: string }) => Promise<{ success: boolean; voiceId?: string; error?: string }>;
-  generateClonedVoice: (params: { text: string; voiceId: string; provider: string }) => Promise<{ success: boolean; audioPath?: string; error?: string }>;
-  checkVoiceCloneProviders: () => Promise<{ cartesia: boolean; elevenlabs: boolean; preferred: string | null }>;
-  saveElevenLabsKey: (params: { key: string }) => Promise<{ success: boolean }>;
-  getCustomVoices: () => Promise<{ success: boolean; voices?: unknown[] }>;
-  saveCustomVoice: (params: unknown) => Promise<{ success: boolean; error?: string }>;
-  deleteCustomVoice: (params: { voiceId: string }) => Promise<{ success: boolean; error?: string }>;
-  getEdgeTtsVoices: () => Promise<{ success: boolean; voices?: unknown[]; error?: string }>;
-  previewVoice: (params: { voiceId: string; text?: string }) => Promise<{ success: boolean; audioBase64?: string; error?: string }>;
-  readFileAsBase64: (filePath: string) => Promise<{ success: boolean; base64?: string; error?: string }>;
-  deleteFile: (filePath: string) => Promise<{ success: boolean; error?: string }>;
-  exportPanelWithVoice: (params: unknown) => Promise<{ success: boolean; filePath?: string; error?: string }>;
-  onJoinSharedProject: (cb: (data: { projectId: string }) => void) => () => void;
-  onSharedStudioJoin: (cb: (data: { projectId: string; supabaseUrl?: string }) => void) => () => void;
-  onVoiceProgress: (cb: (pct: number) => void) => () => void;
-  onInstallProgress: (cb: (msg: string) => void) => () => void;
-
-  // Cloud API proxy
-  falFluxSchnell: (params: unknown) => Promise<unknown>;
-  falIPAdapter: (params: unknown) => Promise<unknown>;
-  falFluxFill: (params: unknown) => Promise<unknown>;
-  falControlnetPose: (params: unknown) => Promise<unknown>;
-  falSeedance: (params: unknown) => Promise<unknown>;
-  falSeedance2: (params: unknown) => Promise<unknown>;
-  falVeo: (params: unknown) => Promise<unknown>;
-  falWanMotion: (params: unknown) => Promise<unknown>;
-  cancelFalVideo: () => void;
-  saveVeoKey: (params: { key: string }) => Promise<{ success: boolean }>;
-  checkVeoKey: () => Promise<{ configured: boolean }>;
-  uploadVideoToFal: (videoPath: string) => Promise<{ success: boolean; url?: string; error?: string }>;
-  syncsoLipSync: (params: unknown) => Promise<unknown>;
-  deepSeekShot: (params: unknown) => Promise<unknown>;
-  deepSeekScreenplay: (params: unknown) => Promise<unknown>;
-  onCloudProgress: (cb: (data: { pct: number; msg: string }) => void) => () => void;
-
-  // Brand LoRA Training
-  uploadTrainingImages: (params: { imagePaths: string[] }) => Promise<{ success: boolean; urls?: string[]; error?: string }>;
-  startLoraTraining: (params: { imageUrls: string[]; styleName: string; triggerWord: string }) => Promise<{ success: boolean; requestId?: string; error?: string }>;
-  pollLoraTraining: (params: { requestId: string }) => Promise<{ success: boolean; status?: string; loraPath?: string; error?: string }>;
-  installLora: (params: { loraPath: string; styleName: string }) => Promise<{ success: boolean; error?: string }>;
-  getCustomStyles: () => Promise<{ success: boolean; styles?: unknown[] }>;
-  saveCustomStyle: (params: unknown) => Promise<{ success: boolean; error?: string }>;
-  deleteCustomStyle: (params: { styleId: string }) => Promise<{ success: boolean; error?: string }>;
-  cleanupTrainingUploads: (params: unknown) => Promise<{ success: boolean; error?: string }>;
-  onLoraUploadProgress: (cb: (data: { current: number; total: number; pct: number }) => void) => () => void;
-  onLoraInstallProgress: (cb: (data: { pct: number; msg: string }) => void) => () => void;
-
-  // Platform
-  platform: string;
-}
-
-declare global {
-  interface Window {
-    electronAPI?: ElectronAPI;
-  }
-}
-
-// Module-level set of training job IDs currently being polled this session.
-// Prevents duplicate polling loops when the app is opened multiple times rapidly.
-const activePollingJobs = new Set<string>();
-
 // Computed once at module load — both constants share the same panel id so
 // initial project state and initial activePanelId are always in sync.
 const _initialPanel = createEmptyPanel(0);
@@ -296,7 +153,7 @@ export default function App() {
   // Phase 6B — Pose Engine
   const [showPoseEditor, setShowPoseEditor] = useState(false);
   const [isPoseGenerating, setIsPoseGenerating] = useState(false);
-  const [poseRequestId, setPoseRequestId] = useState<string | null>(null);
+  const [poseNeedsModel, setPoseNeedsModel] = useState(false);
   // Phase 6C — Motion Library
   const [showMotionLibrary, setShowMotionLibrary] = useState(false);
   // Phase 6E — Video Transfer
@@ -316,28 +173,37 @@ export default function App() {
   const [showStylePicker, setShowStylePicker] = useState(false);
   const [showLoraTrainer, setShowLoraTrainer] = useState(false);
   const [customStylesLoaded, setCustomStylesLoaded] = useState(false);
-  // Phase 14 — true when the main process auto-started Ollama + ComfyUI successfully
-  const [servicesAutoStarted, setServicesAutoStarted] = useState(false);
   // License
   const [license, setLicense] = useState<License | null>(null);
+  useCredits(); // redraw when the plan or the balance changes
+  const isPro = licenseService.isPro();
   const currentTier = getTier(licenseService);
   const tierAccent = TIER_COLORS[currentTier].accent;
   const [showActivateLicense, setShowActivateLicense] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  // Model recovery banner
-  const [modelMissing, setModelMissing] = useState(false);
-  const [modelDownloading, setModelDownloading] = useState(false);
-  const [modelDownloadPct, setModelDownloadPct] = useState(0);
+  // Drawing on this computer. `modelMissing` is null until the engine was asked.
+  const [modelMissing, setModelMissing] = useState<boolean | null>(null);
+  const [localBarHidden, setLocalBarHidden] = useState(false);
+  const setup = useLocalSetup();
+  const drawing = localDrawing(setup, serviceStatus, modelMissing, isPro);
+  // Pro and Studio only see it when they asked for local drawing.
+  const showLocalBar = !localBarHidden && !drawing.ready && (isPro ? setup.download : setup.phase !== 'off' || !drawing.busy);
+  const shownStatus: ServiceStatus = setup.phase === 'working'
+    ? { ollama: serviceStatus.ollama === 'connected' ? 'connected' : 'checking', comfyui: serviceStatus.comfyui === 'connected' ? 'connected' : 'checking' }
+    : serviceStatus;
   // Pro model upgrade banner
   const [proModelInstalled, setProModelInstalled] = useState(false);
   const [proModelDownloading, setProModelDownloading] = useState(false);
   const [proModelPct, setProModelPct] = useState(0);
+  const [proBannerHidden, setProBannerHidden] = useState(() => !!localStorage.getItem('proModelBannerHidden'));
   // Phase 13 — Shared Studio
   const [isSharedSession, setIsSharedSession] = useState(false);
   const [sessionUsers, setSessionUsers] = useState<Array<{ userId: string; userName: string }>>([]);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showSharedStudioOnboarding, setShowSharedStudioOnboarding] = useState(false);
   const [collaboratorCursors, setCollaboratorCursors] = useState<Map<string, { userId: string; userName: string; panelId: string | null; x: number; y: number }>>(new Map());
+  const [invite, setInvite] = useState<{ projectId: string; supabaseUrl?: string; needsKey: boolean; hasWork: boolean } | null>(null);
+  const justLoaded = useRef(false);
   const [sharedStudioConnectionStatus, setSharedStudioConnectionStatus] = useState<SharedStudioConnectionStatus>('disconnected');
   const cursorBroadcastThrottle = useRef<ReturnType<typeof setTimeout> | null>(null);
   const progressRef = useRef(progress);
@@ -367,18 +233,6 @@ export default function App() {
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedPath = useRef<string | null>(null);
 
-  // ── Phase 14: read auto-start result from main process ──────────────────────
-  useEffect(() => {
-    if (!window.electronAPI?.getServiceLaunchStatus) return;
-    window.electronAPI.getServiceLaunchStatus().then((status) => {
-      if (!status?.autoStartAttempted) return;
-      const bothOk =
-        (status.ollama === 'started' || status.ollama === 'external') &&
-        (status.comfyui === 'started' || status.comfyui === 'external');
-      setServicesAutoStarted(bothOk);
-    });
-  }, []);
-
   // ── Telemetry init ───────────────────────────────────────────────────────────
   useEffect(() => {
     telemetryService.init();
@@ -400,57 +254,31 @@ export default function App() {
       // Resume polling for any training jobs that were in-progress when the app closed
       const inProgress = customStyleService.getCustomStyles()
         .filter(s => s.trainingStatus === 'training' && s.trainingJobId);
-      for (const style of inProgress) {
-        resumeLoraPolling(style);
-      }
+      inProgress.forEach(followTraining);
     });
   }, []);
 
-  const resumeLoraPolling = async (style: StyleProfile) => {
-    // Idempotency: skip if already complete/failed (could happen on rapid restart)
-    if (style.trainingStatus !== 'training') return;
-    // Dedup: only one poller per job per process lifetime
-    if (!style.trainingJobId || activePollingJobs.has(style.trainingJobId)) return;
-    activePollingJobs.add(style.trainingJobId);
+  /** Waits for a style training in the background and tells the user how it ended. */
+  function followTraining(style: StyleProfile) {
+    customStyleService.watchTraining(style)
+      .then(() => showToast(`✦ "${style.name}" brand style is ready!`))
+      .catch((err) => showToast(`Training "${style.name}" failed: ${err instanceof Error ? err.message : 'unknown error'}`))
+      .finally(() => setCustomStylesLoaded((prev) => !prev));
+  }
 
-    try {
-    for (let i = 0; i < 80; i++) {
-      await new Promise<void>(r => setTimeout(r, 15000));
-      try {
-        const result = await window.electronAPI?.pollLoraTraining?.({ requestId: style.trainingJobId });
-        if (!result.success) continue;
+  function showToast(text: string, ms = 5000) {
+    setCloudToast(text);
+    setTimeout(() => setCloudToast((current) => (current === text ? null : current)), ms);
+  }
 
-        if (result.status === 'COMPLETED') {
-          const installResult = await window.electronAPI!.installLora({
-            loraUrl: result.loraUrl,
-            loraName: style.loraName,
-          });
-          if (installResult.success) {
-            comfyUIService.invalidateLoraCache();
-            await customStyleService.saveCustomStyle({
-              ...style,
-              trainingStatus: 'complete',
-              loraPath: installResult.userLoraPath,
-              loraName: installResult.fileName.replace('.safetensors', ''),
-            });
-            setCustomStylesLoaded(prev => !prev);
-            setCloudToast(`✦ "${style.name}" brand style is ready!`);
-            setTimeout(() => setCloudToast(null), 5000);
-          }
-          break;
-        }
+  /** Shows why a job failed. A job the user stopped themself just clears the progress. */
+  /** Goes up with every Cancel. A job that sees a new number stops and keeps quiet about it. */
+  const stops = useRef(0);
 
-        if (result.status === 'FAILED') {
-          await customStyleService.saveCustomStyle({ ...style, trainingStatus: 'failed' });
-          setCustomStylesLoaded(prev => !prev);
-          break;
-        }
-      } catch { /* network error — keep polling */ }
-    }
-    } finally {
-      activePollingJobs.delete(style.trainingJobId);
-    }
-  };
+  function showFailure(panelId: string, message: string, err: unknown) {
+    if (isCanceled(err)) { setProgress(null); return; }
+    setProgress({ panelId, status: 'error', progress: 0, message, error: err instanceof Error ? err.message : 'Unknown error' });
+  }
 
   // ── Hardware speed estimate (for slow-machine hint in ShotInput) ──────────────
   useEffect(() => {
@@ -465,7 +293,7 @@ export default function App() {
   }, []);
 
   // ── Service status polling ───────────────────────────────────────────────────
-  const checkServicesRef = useRef<() => Promise<void>>();
+  const checkServicesRef = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     async function checkServices() {
@@ -493,14 +321,32 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
-  // ── Model health check — show recovery banner if ComfyUI has no checkpoints ──
+  // Every finished part of the setup is used at once, not at the next poll.
+  useLayoutEffect(() => {
+    setServiceStatus((s) => ({ ollama: s.ollama === 'connected' ? s.ollama : 'checking', comfyui: s.comfyui === 'connected' ? s.comfyui : 'checking' }));
+    checkServicesRef.current?.();
+  }, [setup.phase, setup.step]);
+
+  // ── Has the drawing engine a model? ───────────────────────────────────────────
   useEffect(() => {
-    if (serviceStatus.comfyui !== 'connected') return;
+    if (serviceStatus.comfyui !== 'connected') { setModelMissing(null); return; }
     comfyUIService.getAvailableCheckpoints().then((checkpoints) => {
       setModelMissing(checkpoints.length === 0);
       setProModelInstalled(checkpoints.some((c) => /realvisxl/i.test(c)));
-    }).catch(() => { /* Can't determine — leave banner hidden */ });
-  }, [serviceStatus.comfyui]);
+    }).catch(() => setModelMissing(false)); // cannot tell: do not stand in the way
+  }, [serviceStatus.comfyui, setup.phase]);
+
+  // ── Drawing on this computer ──────────────────────────────────────────────────
+  /** The panel that waits for the setup, so its message goes away when drawing works. */
+  const blocked = useRef(false);
+  const wasBusy = useRef(false);
+  useEffect(() => { setLocalBarHidden(false); }, [setup.phase]);
+  useEffect(() => {
+    if (setup.phase === 'working' && setup.download) wasBusy.current = true;
+    if (!drawing.ready) return;
+    if (blocked.current) { blocked.current = false; setProgress((p) => (p?.waiting ? null : p)); }
+    if (wasBusy.current && setup.phase === 'ready') { wasBusy.current = false; showToast('Drawing on this computer is ready.'); }
+  }, [drawing.ready, setup.phase, setup.download]);
 
   // ── Auto-save ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -559,8 +405,8 @@ export default function App() {
 
   /** Full character creation flow: ComfyUI portrait generation */
   async function handleCreateCharacter(name: string, description: string) {
-    if (serviceStatus.comfyui !== 'connected') {
-      setCharProgress({ characterId: '', stage: 'error', error: 'ComfyUI must be running to generate a character reference. Check the status indicators in the top bar.' });
+    if (serviceStatus.comfyui !== 'connected' && !isPro) {
+      setCharProgress({ characterId: '', stage: 'error', message: drawing.title, error: `Characters need it for their picture. ${drawing.text}` });
       return;
     }
 
@@ -633,37 +479,47 @@ export default function App() {
     panelOverride?: Panel,
   ) {
     if (!description.trim()) return;
-    if (serviceStatus.ollama !== 'connected') return;
+    // Pro and Studio read and draw shots in the cloud. The free app needs both local engines.
+    if (!isPro && !drawing.ready) {
+      // Keep what was written. A changed description has to be read again before it is drawn.
+      const panel = panelOverride ?? project.panels.find((p) => p.id === panelId);
+      if (panel?.shotDescription !== description) updatePanel(panelId, { shotDescription: description, ownSettings: ownSettings(panel), structuredPrompt: null });
+      blocked.current = true;
+      setProgress({ panelId, status: 'error', waiting: true, progress: 0, message: drawing.title, error: `Your shot is saved. ${drawing.text}` });
+      return;
+    }
 
+    const run = stops.current;
     cancelProgressClear();
-    setProgress({ panelId, status: 'parsing', progress: 0, message: 'Parsing shot description…' });
+    setProgress({ panelId, status: 'parsing', progress: 0, message: 'Reading the shot…' });
 
     try {
       // Prefer explicit panelOverride so callers that create a panel and immediately call
       // generate() don't read stale React state before setProject() has committed.
       const panel = panelOverride ?? project.panels.find((p) => p.id === panelId);
-      const resolvedShotType = overrideConstraints?.shotType || panel?.shotType || '';
-      const resolvedAngle    = overrideConstraints?.angle    || panel?.angle    || '';
-      const resolvedMood     = overrideConstraints?.mood     || panel?.mood     || '';
+      // Re-parse only when shot description has changed or no structured prompt exists yet.
+      const needsReparse = !panel?.structuredPrompt || panel.shotDescription !== description;
+      // Values that the last reading filled in belong to the old description. Only the user's
+      // own choices carry over to a new one.
+      const previous = ownSettings(panel);
+      const own: OwnSettings = { ...(needsReparse ? keptSettings(previous) : previous), ...keptSettings(overrideConstraints ?? {}) };
       const constraints = [
-        resolvedShotType ? `Shot type: ${resolvedShotType}`    : '',
-        resolvedAngle    ? `Camera angle: ${resolvedAngle}`    : '',
-        resolvedMood     ? `Mood: ${resolvedMood}`             : '',
+        own.shotType ? `Shot type: ${own.shotType}` : '',
+        own.angle    ? `Camera angle: ${own.angle}` : '',
+        own.mood     ? `Mood: ${own.mood}`          : '',
       ].filter(Boolean).join('. ');
       const fullDescription = constraints ? `${constraints}. ${description}` : description;
 
-      // Re-parse only when shot description has changed or no structured prompt exists yet.
-      // Preserves any manual edits to structuredPrompt fields when regenerating unchanged shots.
-      const needsReparse = !panel?.structuredPrompt || panel.shotDescription !== description;
-      const structuredPrompt: StructuredPrompt = needsReparse
-        ? await ollamaService.parseShot(fullDescription)
-        : panel!.structuredPrompt!;
+      // The user's own settings always win over the reading, also when they changed them later.
+      const structuredPrompt: StructuredPrompt = {
+        ...(needsReparse ? await ollamaService.parseShot(fullDescription) : panel!.structuredPrompt!),
+        ...own,
+      };
+      if (stops.current !== run) return;
 
-      // Always overwrite additionalDetails with the full raw prompt after a fresh parse
-      // so specific details are never lost even if parsing is imperfect.
-      // Skipped when reusing an existing structuredPrompt (needsReparse === false),
-      // which preserves any manual edits the user made to additionalDetails.
-      if (needsReparse) {
+      // additionalDetails carries the full raw prompt, so details are never lost even if parsing
+      // is imperfect. The user's own edit of it is kept, also in projects from older versions.
+      if (!own.additionalDetails && (needsReparse || panel?.ownSettings)) {
         structuredPrompt.additionalDetails = fullDescription;
       }
 
@@ -671,17 +527,13 @@ export default function App() {
       updatePanel(panelId, {
         shotDescription: description,
         structuredPrompt,
-        shotType: resolvedShotType || structuredPrompt.shotType,
-        angle:    resolvedAngle    || structuredPrompt.angle,
-        mood:     resolvedMood     || structuredPrompt.mood,
+        ownSettings: own,
+        shotType: structuredPrompt.shotType,
+        angle:    structuredPrompt.angle,
+        mood:     structuredPrompt.mood,
       });
 
-      setProgress({ panelId, status: 'generating', progress: 15, message: 'Sending to ComfyUI…' });
-
-      if (serviceStatus.comfyui !== 'connected') {
-        setProgress({ panelId, status: 'error', progress: 0, message: 'ComfyUI offline', error: 'ComfyUI is not running — check your service URL in Settings → Advanced.' });
-        return;
-      }
+      setProgress({ panelId, status: 'generating', progress: 15, message: 'Starting…' });
 
       // Pass character IDs so generateImage can resolve IP-Adapter references.
       // overrideCharacterIds is used by handleScriptGenerate to avoid stale closure issues
@@ -700,10 +552,7 @@ export default function App() {
         licenseService.isStudio()
       );
       if (effectiveAspectRatio.id !== requestedAspectRatio.id) {
-        setCloudToast(
-          `Broadcast HD (${requestedAspectRatio.label}) is Studio-only — generating at ${effectiveAspectRatio.label} instead.`
-        );
-        setTimeout(() => setCloudToast(null), 5000);
+        showToast(`Broadcast HD (${requestedAspectRatio.label}) is Studio-only — generating at ${effectiveAspectRatio.label} instead.`);
       }
 
       // Inject Director's Notes into the prompt if present
@@ -718,22 +567,14 @@ export default function App() {
         : structuredPrompt;
 
       const imageData = await comfyUIService.generateImage(
+        { description, own, notes: notesText },
         promptWithNotes,
         effectiveAspectRatio,
-        (prog, msg) => setProgress({ panelId, status: 'generating', progress: 15 + (prog * 0.85), message: msg }),
+        (prog, msg) => { if (stops.current === run) setProgress({ panelId, status: 'generating', progress: 15 + (prog * 0.85), message: msg }); },
         characterIds,
         project.style,
-        resolvedAngle || structuredPrompt.angle
+        structuredPrompt.angle
       );
-
-      // One-time toast confirming cloud generation worked — shown on first successful Pro generate
-      if (licenseService.isPro() || licenseService.isStudio()) {
-        if (!localStorage.getItem('imagginary_first_cloud_gen_done')) {
-          localStorage.setItem('imagginary_first_cloud_gen_done', '1');
-          setCloudToast('✦ Generated via FLUX.1 Schnell in the cloud');
-          setTimeout(() => setCloudToast(null), 4000);
-        }
-      }
 
       let savedPath: string | null = null;
       if (window.electronAPI) {
@@ -763,6 +604,7 @@ export default function App() {
       setProgress({ panelId, status: 'complete', progress: 100, message: 'Complete' });
       scheduleProgressClear();
     } catch (error) {
+      if (stops.current !== run) return;
       // Detect model-not-found errors and surface the recovery banner
       if (
         error instanceof Error &&
@@ -805,8 +647,7 @@ export default function App() {
           error: 'Ollama took too long to respond. Try closing other apps and generating again.',
         });
       } else {
-        const msg = error instanceof Error ? error.message : 'Unknown error';
-        setProgress({ panelId, status: 'error', progress: 0, message: 'Generation failed', error: msg });
+        showFailure(panelId, 'Generation failed', error);
       }
     }
   }
@@ -849,18 +690,32 @@ export default function App() {
     if (!panel?.structuredPrompt) return;
     updatePanel(panelId, {
       structuredPrompt: { ...panel.structuredPrompt, ...updates },
+      ownSettings: { ...ownSettings(panel), ...updates },
     });
   }
 
-  // ── Project persistence ──────────────────────────────────────────────────────
-  async function saveProjectToPath(filePath: string, proj: Project) {
-    if (!window.electronAPI) return;
-    await window.electronAPI.saveProject(proj, filePath);
-    lastSavedPath.current = filePath;
+  /** Changes from the sidebar. A shot setting is also recorded as the user's own choice. */
+  function handleUpdatePanel(updates: Partial<Panel>) {
+    if (!activePanelId) return;
+    const settings = keptSettings(updates as OwnSettings);
+    updatePanel(activePanelId, Object.keys(settings).length ? { ...updates, ownSettings: { ...ownSettings(activePanel), ...settings } } : updates);
   }
 
-  async function handleSave() {
-    if (!window.electronAPI) return;
+  // ── Project persistence ──────────────────────────────────────────────────────
+  async function saveProjectToPath(filePath: string, proj: Project): Promise<boolean> {
+    if (!window.electronAPI) return false;
+    const result = await window.electronAPI.saveProject(proj, filePath);
+    if (!result.success) {
+      setLoadError(`Your project was not saved: ${result.error ?? 'unknown error'}`);
+      return false;
+    }
+    lastSavedPath.current = filePath;
+    return true;
+  }
+
+  /** Returns false when nothing was saved. */
+  async function handleSave(): Promise<boolean> {
+    if (!window.electronAPI) return false;
     setIsSaving(true);
     try {
       let filePath = lastSavedPath.current ?? project.filePath;
@@ -870,12 +725,12 @@ export default function App() {
           defaultPath: `${project.title}.imagginary`,
           filters: [{ name: 'Imagginary', extensions: ['imagginary'] }],
         });
-        if (result.canceled || !result.filePath) return;
+        if (result.canceled || !result.filePath) return false;
         filePath = result.filePath;
       }
       const updated = { ...project, filePath, updatedAt: Date.now() };
       setProject(updated);
-      await saveProjectToPath(filePath, updated);
+      return await saveProjectToPath(filePath, updated);
     } finally {
       setIsSaving(false);
     }
@@ -889,6 +744,7 @@ export default function App() {
       properties: ['openFile'],
     });
     if (result.canceled || !result.filePaths?.[0]) return;
+    if (isSharedSession) await handleLeaveSharedSession(); // the team keeps its project
 
     const loadResult = await window.electronAPI.loadProject(result.filePaths[0]);
     if (!loadResult.success || !loadResult.data) {
@@ -896,9 +752,11 @@ export default function App() {
       return;
     }
 
-    const loaded = loadResult.data;
+    // The file may have been moved or copied since it was saved: keep using the one just opened.
+    const loaded: Project = { ...loadResult.data, filePath: result.filePaths[0] };
+    setLoadError(null);
     // Migrate pre-Phase-8 StyleProfile (missing id/negativePrompt/tier)
-    const migratedStyle = migrateStyleProfile(loaded.style as Partial<StyleProfile> & { name: string; promptSuffix: string });
+    const migratedStyle = migrateStyleProfile(loaded.style);
     let migratedProject = migratedStyle !== loaded.style ? { ...loaded, style: migratedStyle } : loaded;
     // Migrate projects that predate aspect ratio support
     if (!migratedProject.aspectRatioId) {
@@ -929,6 +787,7 @@ export default function App() {
   }
 
   function handleNewProject() {
+    if (isSharedSession) void handleLeaveSharedSession(); // the team keeps its project
     const proj = createEmptyProject('Untitled Project');
     const firstPanel = createEmptyPanel(0);
     setProject({ ...proj, panels: [firstPanel] });
@@ -943,70 +802,9 @@ export default function App() {
   // ── Phase 13 — Shared Studio ──────────────────────────────────────────────────
   function handleSharedStudioEvent(event: SharedStudioEvent) {
     switch (event.type) {
-      case 'project_update':
-        setProject((prev) => {
-          // Merge characters: keep local additions not yet in the remote payload
-          const remoteCharIds = new Set(event.project.characters.map((c) => c.id));
-          const localOnlyChars = prev.characters.filter((c) => !remoteCharIds.has(c.id));
-          const mergedCharacters = [...event.project.characters, ...localOnlyChars];
-
-          // Merge panels: keep local additions not yet reflected in the remote payload
-          const remotePanelIds = new Set(event.project.panels.map((p) => p.id));
-          const localOnlyPanels = prev.panels.filter((p) => !remotePanelIds.has(p.id));
-
-          const mergedPanels = [
-            ...event.project.panels.map((incomingPanel) => {
-              const localPanel = prev.panels.find((p) => p.id === incomingPanel.id);
-              if (!localPanel) return incomingPanel;
-              // Keep local panel unchanged while it's actively generating (ref avoids stale closure)
-              if (progressRef.current?.panelId === localPanel.id) return localPanel;
-              // Preserve local binary data and per-machine history — remote strips these before broadcasting
-              return {
-                ...incomingPanel,
-                generatedImageData: localPanel.generatedImageData,
-                motionClipData: localPanel.motionClipData,
-                voiceClipData: localPanel.voiceClipData,
-                poseClipData: localPanel.poseClipData,
-                editHistory: localPanel.editHistory,
-                revisions: localPanel.revisions,
-              };
-            }),
-            // Append panels added locally that haven't been broadcast yet
-            ...localOnlyPanels,
-          ];
-
-          const mergedProject = {
-            ...event.project,
-            characters: mergedCharacters,
-            panels: mergedPanels,
-          };
-
-          // If the active panel was deleted by a collaborator, redirect to the first available panel
-          // We need activePanelId from outer scope — read it via the ref pattern isn't needed here
-          // because setActivePanelId is a stable dispatch and this runs synchronously in the updater
-          setActivePanelId((currentActivePanelId) => {
-            const stillExists = mergedPanels.some((p) => p.id === currentActivePanelId);
-            if (!stillExists) {
-              // Show toast outside the updater — schedule via setTimeout to avoid setState-in-setState
-              if (currentActivePanelId && prev.panels.some((p) => p.id === currentActivePanelId)) {
-                setTimeout(() => setCloudToast('A collaborator removed the panel you were viewing'), 0);
-                setTimeout(() => setCloudToast(null), 4000);
-              }
-              return mergedPanels.length > 0 ? mergedPanels[0].id : null;
-            }
-            return currentActivePanelId;
-          });
-
-          return mergedProject;
-        });
-        break;
-      case 'state_response':
-        if (event.targetUserId !== sharedStudioService.getUserId()) return;
-        setProject((prev) => {
-          // Only apply if we joined with an empty project — first response wins
-          if (prev.panels.length > 0 && prev.panels.some(p => p.shotDescription || p.generatedImagePath)) return prev;
-          return { ...event.project, panels: event.project.panels };
-        });
+      case 'loaded': // the team's project is here
+        lastSavedPath.current = null;
+        justLoaded.current = true;
         break;
       case 'cursor':
         setCollaboratorCursors(prev => {
@@ -1038,15 +836,43 @@ export default function App() {
   const handleSharedStudioEventRef = useRef(handleSharedStudioEvent);
   useEffect(() => { handleSharedStudioEventRef.current = handleSharedStudioEvent; });
 
-  async function startSharedSession() {
+  /** Shares the open project, or opens a teammate's project instead of it. */
+  async function joinShared(projectId: string) {
+    setInvite(null);
+    setSessionUsers([]);
+    const load = projectId !== projectRef.current.id;
+    const joined = await sharedStudioService.joinProject(projectId, {
+      onEvent: (event) => handleSharedStudioEventRef.current(event),
+      getProject: () => projectRef.current,
+      setProject,
+    }, { load });
+    if (joined) { setIsSharedSession(true); return; }
+    await handleLeaveSharedSession();
+    showToast('Could not connect. Check the Supabase address and key in Settings → Shared Studio.');
+  }
+
+  function startSharedSession() {
     if (!licenseService.isStudio()) return;
+    if (isSharedSession) { void handleLeaveSharedSession(); return; }
     if (!sharedStudioService.isConfigured()) {
       setShowSharedStudioOnboarding(true);
       return;
     }
-    const joined = await sharedStudioService.joinProject(project.id, handleSharedStudioEventRef.current, () => projectRef.current);
-    if (joined) setIsSharedSession(true);
+    void joinShared(project.id);
   }
+
+  /** An invite link was opened. The key of the team's Supabase is needed once, and open work must not get lost. */
+  function openInvite(projectId: string, supabaseUrl: string | undefined) {
+    if (!licenseService.isStudio()) { showToast('This invite requires a Studio subscription to join'); return; }
+    if (sharedStudioService.isInSession() && sharedStudioService.getProjectId() === projectId) return;
+    const needsKey = !sharedStudioService.isConfigured() || (!!supabaseUrl && supabaseUrl !== settingsService.getKey('supabaseUrl'));
+    const open = projectRef.current;
+    const hasWork = open.id !== projectId && (open.characters.length > 0 || open.panels.some((p) => p.shotDescription || p.generatedImageData));
+    if (needsKey || hasWork) setInvite({ projectId, supabaseUrl, needsKey, hasWork });
+    else void joinShared(projectId);
+  }
+  const openInviteRef = useRef(openInvite);
+  useEffect(() => { openInviteRef.current = openInvite; });
 
   function handleCopyInviteLink() {
     const supabaseUrl = settingsService.getKey('supabaseUrl') || '';
@@ -1067,43 +893,48 @@ export default function App() {
     if (cursorBroadcastThrottle.current) return;
     cursorBroadcastThrottle.current = setTimeout(() => {
       cursorBroadcastThrottle.current = null;
-    }, 50);
+    }, 150);
     sharedStudioService.broadcastCursor(panelId, x, y);
   }
 
   // Register connection-status listener whenever a shared session is active
   useEffect(() => {
     if (!isSharedSession) return;
+    setSharedStudioConnectionStatus(sharedStudioService.getConnectionStatus());
     sharedStudioService.setConnectionStatusListener(setSharedStudioConnectionStatus);
     return () => sharedStudioService.setConnectionStatusListener(() => {});
   }, [isSharedSession]);
 
-  // Broadcast project updates to teammates (1 second debounce)
+  // Tell teammates what changed, half a second after the last change
   useEffect(() => {
     if (!isSharedSession) return;
-    const timer = setTimeout(() => {
-      sharedStudioService.broadcastProjectUpdate(project);
-    }, 1000);
+    characterLibraryService.loadFromProject(project.characters);
+    const timer = setTimeout(() => sharedStudioService.projectChanged(), 500);
     return () => clearTimeout(timer);
   }, [project, isSharedSession]);
 
-  // Listen for deep-link join events from electron main process
+  // A teammate may have removed the panel that is open here, or changed its text
+  const sharedText = isSharedSession ? project.panels.find((p) => p.id === activePanelId)?.shotDescription : undefined;
+  const lastSharedText = useRef<{ id: string | null; text?: string }>({ id: null });
   useEffect(() => {
-    if (!window.electronAPI?.onSharedStudioJoin) return;
-    const cleanup = window.electronAPI.onSharedStudioJoin(({ projectId, supabaseUrl }: { projectId: string; supabaseUrl?: string }) => {
-      if (!licenseService.isStudio()) {
-        setCloudToast('This invite requires a Studio subscription to join');
-        setTimeout(() => setCloudToast(null), 5000);
-        return;
-      }
-      if (supabaseUrl) settingsService.save({ supabaseUrl });
-      if (!sharedStudioService.isConfigured()) { setShowSettings(true); return; }
-      sharedStudioService.joinProject(projectId, handleSharedStudioEventRef.current, () => projectRef.current).then((ok) => {
-        if (ok) setIsSharedSession(true);
-      });
-    });
-    return cleanup;
-  }, []);
+    if (!isSharedSession) return;
+    const loaded = justLoaded.current;
+    justLoaded.current = false;
+    if ((activePanelId || loaded) && !project.panels.some((p) => p.id === activePanelId)) {
+      if (!loaded) showToast('A teammate removed the panel you were viewing');
+      setActivePanelId(project.panels[0]?.id ?? null);
+      return;
+    }
+    const last = lastSharedText.current;
+    // Only when nothing else was typed here in the meantime
+    if (last.id === activePanelId && last.text !== sharedText) setShotInput((typed) => (typed === (last.text ?? '') ? sharedText ?? '' : typed));
+    lastSharedText.current = { id: activePanelId, text: sharedText };
+  }, [isSharedSession, project.panels, activePanelId, sharedText]);
+
+  // Listen for deep-link join events from electron main process
+  useEffect(() => window.electronAPI?.onSharedStudioJoin?.(
+    ({ projectId, supabaseUrl }: { projectId: string; supabaseUrl?: string }) => openInviteRef.current(projectId, supabaseUrl),
+  ), []);
 
   async function handleGenerateAnimatic() {
     setIsExporting(true);
@@ -1153,6 +984,11 @@ export default function App() {
     const newPanels: Panel[] = shots.map((shot, i) => ({
       ...createEmptyPanel(baseOrder + i),
       shotDescription: shot.shotDescription,
+      // The script reading already has everything about this shot, so it is not read a second time.
+      structuredPrompt: shot.edited ? null : {
+        subject: shot.subject, background: shot.background, mood: shot.mood, lighting: shot.lighting, angle: shot.angle,
+        shotType: shot.shotType, timeOfDay: shot.timeOfDay, additionalDetails: shot.shotDescription,
+      },
       characters: shot.assignedCharacterIds,
     }));
 
@@ -1166,8 +1002,15 @@ export default function App() {
     }));
     setActivePanelId(firstNewPanelId);
 
+    if (!isPro && !drawing.ready) { // one message, not one for every shot
+      await generate(firstNewPanelId, newPanels[0].shotDescription, undefined, undefined, newPanels[0]);
+      return;
+    }
+
     // Generate sequentially — one at a time because ComfyUI processes one job at a time
+    const run = stops.current;
     for (let i = 0; i < newPanels.length; i++) {
+      if (stops.current !== run) break; // Cancel stops the whole script, not only this panel
       onProgress(i + 1, newPanels.length);
       try {
         // Pass the panel object directly so generate() never reads stale React state.
@@ -1183,6 +1026,7 @@ export default function App() {
   }
 
   async function handleInpaintEdit(panelId: string, maskData: string, editDescription: string) {
+    const run = stops.current;
     const panel = project.panels.find((p) => p.id === panelId);
     if (!panel?.generatedImageData) return;
 
@@ -1195,7 +1039,8 @@ export default function App() {
         maskData,
         editDescription,
         (prog, msg) => setProgress({ panelId, status: 'generating', progress: prog, message: msg }),
-        panel.characters
+        panel.characters,
+        project.style
       );
 
       let savedPath: string | null = null;
@@ -1230,107 +1075,53 @@ export default function App() {
       setProgress({ panelId, status: 'complete', progress: 100, message: 'Edit applied' });
       scheduleProgressClear();
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Unknown error';
-      const isProUser = licenseService.isPro() || licenseService.isStudio();
-      const message = !isProUser
-        ? 'Local inpainting requires ComfyUI to be running. Upgrade to Pro for cloud inpainting — no setup needed.'
-        : 'Edit failed. Please try again.';
-      setProgress({ panelId, status: 'error', progress: 0, message, error: isProUser ? msg : undefined });
+      if (stops.current === run) showFailure(panelId, 'Edit failed', error);
     }
   }
 
-  async function handleAnimatePanel(panelId: string, motionDescription: string, motionEngine: 'seedance' | 'seedance2' | 'veo' = 'seedance') {
+  async function handleAnimatePanel(panelId: string, motionDescription: string, motionEngine: MotionEngine = 'standard') {
     const panel = project.panels.find((p) => p.id === panelId);
     if (!panel?.generatedImageData) return;
 
+    const run = stops.current;
     updatePanel(panelId, { motionDescription });
     cancelProgressClear();
-    setProgress({ panelId, status: 'animating', progress: 0, message: 'Refining motion prompt...' });
+    setProgress({ panelId, status: 'animating', progress: 0, message: 'Preparing…' });
 
     try {
-      let motionPrompt = motionDescription;
-      if (serviceStatus.ollama === 'connected') {
-        motionPrompt = await ollamaService.refineMotionPrompt(motionDescription);
-      }
+      const onProg = (prog: number, msg: string) => setProgress({ panelId, status: 'animating', progress: prog, message: msg });
+      const base64Video = isPro
+        ? await comfyUIService.animatePanelCloud(panel.generatedImageData, motionDescription, motionEngine, onProg)
+        : await comfyUIService.animatePanel(panel.generatedImageData, motionDescription, onProg);
 
-      const isProUser = licenseService.isPro() || licenseService.isStudio();
-
-      let base64Video: string;
-
-      if (isProUser) {
-        // Pro/Studio: Seedance or Veo cloud — no local Wan fallback
-        const engineLabel = motionEngine === 'veo' ? 'Veo 3.1' : motionEngine === 'seedance2' ? 'Seedance 2.0' : 'Seedance';
-        setProgress({ panelId, status: 'animating', progress: 5, message: `Sending to ${engineLabel}…` });
-        const onProg = (prog: number, msg: string) => setProgress({ panelId, status: 'animating', progress: prog, message: msg });
-        if (motionEngine === 'veo') {
-          const veoCheck = await window.electronAPI!.checkVeoKey();
-          if (!veoCheck.configured) {
-            setProgress({ panelId, status: 'error', progress: 0, message: 'Veo 3.1 requires a Google AI API key. Add it in Settings → Veo 3.1.' });
-            return;
-          }
-          base64Video = await comfyUIService.animatePanelVeo(panel.generatedImageData, motionPrompt, onProg);
-        } else if (motionEngine === 'seedance2') {
-          base64Video = await comfyUIService.animatePanelSeedance2(panel.generatedImageData, motionPrompt, onProg);
-        } else {
-          base64Video = await comfyUIService.animatePanelSeedance(panel.generatedImageData, motionPrompt, onProg);
-        }
-      } else {
-        // Community: local Wan I2V only
-        setProgress({ panelId, status: 'animating', progress: 5, message: 'Generating motion clip...' });
-        base64Video = await comfyUIService.animatePanel(
-          panel.generatedImageData,
-          motionPrompt,
-          (prog, msg) => setProgress({ panelId, status: 'animating', progress: prog, message: msg })
-        );
-      }
-
-      // Save to disk when running in Electron
-      let clipPath: string | null = null;
-      if (window.electronAPI?.saveVideo) {
-        const isMP4 = base64Video.startsWith('data:video/mp4');
-        const ext = isMP4 ? 'mp4' : 'webp';
-        const b64 = base64Video.replace(/^data:[^;]+;base64,/, '');
-        const result = await window.electronAPI.saveVideo(b64, `clip_${panelId}_${Date.now()}.${ext}`);
-        if (result.success) clipPath = result.filePath ?? null;
-      }
-
-      updatePanel(panelId, { motionClipData: base64Video, motionClipPath: clipPath });
+      await setPanelClip(panelId, `clip_${panelId}`, base64Video);
       telemetryService.track('motion_generated');
       setProgress({ panelId, status: 'complete', progress: 100, message: 'Motion clip ready' });
       scheduleProgressClear();
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Unknown error';
-      const isProUser = licenseService.isPro() || licenseService.isStudio();
-      if (isProUser) {
-        // Surface the real cloud error — no local fallback for Pro/Studio
-        setProgress({ panelId, status: 'error', progress: 0, message: 'Cloud animation failed', error: `${msg} Please try again.` });
-        return;
-      }
-      if (error instanceof Error && error.message === 'WAN_MODEL_UNAVAILABLE') {
+      if (stops.current !== run) return;
+      const msg = error instanceof Error ? error.message : '';
+      if (!isPro && (msg === 'WAN_MODEL_UNAVAILABLE' || msg.includes('Wan 2.2'))) {
         setProgress({
           panelId,
           status: 'error',
           progress: 0,
-          message: 'Motion generation unavailable',
-          error: 'Motion generation requires a powerful GPU (24GB+ VRAM).',
+          message: 'Local motion is not set up',
+          error: 'Motion on your own computer needs the Wan 2.2 nodes and model in ComfyUI and a GPU with 24 GB or more. Pro makes motion clips in the cloud.',
           errorLink: { label: 'Upgrade to Pro →', url: 'https://imagginary.com/pro' },
         });
         return;
       }
-      // Community user — hide technical Wan errors behind an upgrade prompt
-      if (msg.includes('Wan 2.2')) {
-        setProgress({
-          panelId,
-          status: 'error',
-          progress: 0,
-          message: 'Motion generation requires Pro',
-          error: 'Upgrade to Pro to generate motion clips via Seedance or Veo cloud — no local GPU required.',
-          errorLink: { label: 'Upgrade to Pro →', url: 'https://imagginary.com/pro' },
-        });
-        return;
-      }
-      setProgress({ panelId, status: 'error', progress: 0, message: 'Motion generation failed', error: `${msg} Please try again.` });
+      showFailure(panelId, isPro ? 'Cloud animation failed' : 'Motion generation failed', error);
     }
+  }
+
+  /** Stops the running job, wherever it runs. The server returns the credits if it was in time. */
+  function stopJobs() {
+    stops.current++;
+    window.electronAPI?.cancelCloud();
+    window.electronAPI?.interruptComfyUI();
+    setProgress(null);
   }
 
   function handleClearMotion(panelId: string) {
@@ -1348,21 +1139,11 @@ export default function App() {
   async function handleGeneratePoseAnimation(params: {
     poseTemplateIds: string[];
     description: string;
-    framesPerSegment: number;
+    swapped?: boolean;
   }) {
     if (!activePanelId) return;
     const panel = project.panels.find((p) => p.id === activePanelId);
     if (!panel?.generatedImageData) return;
-
-    if (!licenseService.hasCredits(CREDIT_COSTS.poseEngine)) {
-      setProgress({
-        panelId: activePanelId,
-        status: 'error',
-        progress: 0,
-        message: `Insufficient credits for Pose Engine (need ${CREDIT_COSTS.poseEngine}). Add credits to continue.`,
-      });
-      return;
-    }
 
     cancelProgressClear();
     setIsPoseGenerating(true);
@@ -1371,7 +1152,7 @@ export default function App() {
       panelId: activePanelId,
       status: 'animating',
       progress: 0,
-      message: 'Building pose sequence…',
+      message: 'Drawing the pose…',
     });
 
     try {
@@ -1379,10 +1160,19 @@ export default function App() {
         imageData: panel.generatedImageData,
         description: params.description,
         poseTemplateIds: params.poseTemplateIds,
-        framesPerSegment: params.framesPerSegment,
+        swapped: params.swapped,
+        cast: panel.characters
+          .map((id) => project.characters.find((c) => c.id === id))
+          .flatMap((c) => (c ? [`${c.name}: ${c.description}`] : []))
+          .join('; '),
+        scene: panel.structuredPrompt
+          ? comfyUIService.buildPositivePrompt(
+              panel.structuredPrompt,
+              panel.characters.map((id) => project.characters.find((c) => c.id === id)?.description).filter(Boolean).join(', ') || null,
+              project.style?.promptSuffix)
+          : panel.shotDescription,
         onProgress: (pct, msg) =>
           setProgress({ panelId: activePanelId, status: 'animating', progress: pct, message: msg }),
-        onQueued: (requestId) => setPoseRequestId(requestId),
       });
 
       // Save posed image to disk
@@ -1399,7 +1189,7 @@ export default function App() {
       const newRevision = {
         id: `rev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         imageData: panel.generatedImageData,
-        prompt: panel.prompt ?? '',
+        prompt: panel.shotDescription,
         timestamp: Date.now(),
         label: 'Before pose',
       };
@@ -1412,13 +1202,6 @@ export default function App() {
         revisions: newRevisions,
       });
 
-      // Cloud path (Pro/Studio): credits already deducted atomically in main process
-      // Local path (Community): charge client-side
-      if (licenseService.isPro() || licenseService.isStudio()) {
-        await licenseService.refreshBalanceFromStore();
-      } else {
-        await licenseService.spendCredits(CREDIT_COSTS.poseEngine);
-      }
       setProgress({
         panelId: activePanelId,
         status: 'complete',
@@ -1426,76 +1209,45 @@ export default function App() {
         message: 'Pose applied',
       });
       scheduleProgressClear();
-      setPoseRequestId(null);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Unknown error';
-      if (msg === 'CONTROLNET_NOT_INSTALLED') {
-        // PoseEditor handles this — re-throw so it can show download UI
-        setIsPoseGenerating(false);
-        setPoseRequestId(null);
-        throw error;
+      if (error instanceof Error && error.message === 'CONTROLNET_NOT_INSTALLED') {
+        // Open the editor again: it offers the download when it receives this error
+        setProgress(null);
+        setPoseNeedsModel(true);
+        setShowPoseEditor(true);
+        return;
       }
-      setProgress({
-        panelId: activePanelId,
-        status: 'error',
-        progress: 0,
-        message: 'Pose generation failed',
-        error: msg,
-      });
-      setPoseRequestId(null);
+      showFailure(activePanelId, 'Pose generation failed', error);
     } finally {
       setIsPoseGenerating(false);
     }
   }
 
   function handleCancelPose() {
-    if (poseRequestId) poseEngineService.cancelPoseGeneration(poseRequestId);
+    poseEngineService.cancel();
     setIsPoseGenerating(false);
     setProgress(null);
-    setPoseRequestId(null);
+  }
+
+  /** Writes a clip to disk and returns its path. Local clips are WebP, cloud clips MP4. */
+  async function saveClip(name: string, data: string): Promise<string | null> {
+    const ext = data.startsWith('data:image/webp') ? 'webp' : 'mp4';
+    const saved = await window.electronAPI?.saveVideo(data.replace(/^data:[^;]+;base64,/, ''), `${name}_${Date.now()}.${ext}`);
+    return saved?.success ? saved.filePath ?? null : null;
+  }
+
+  async function setPanelClip(panelId: string, name: string, data: string) {
+    updatePanel(panelId, { motionClipData: data, motionClipPath: await saveClip(name, data) });
   }
 
   async function handleApplyMotionClip({ clipId, videoData }: { clipId: string; videoData: string }) {
-    if (!activePanelId) return;
-    let clipPath: string | null = null;
-    if (window.electronAPI?.saveVideo) {
-      const b64 = videoData.replace(/^data:[^;]+;base64,/, '');
-      const saved = await window.electronAPI.saveVideo(
-        b64,
-        `motion_${clipId}_${Date.now()}.mp4`
-      );
-      if (saved.success) clipPath = saved.filePath ?? null;
-    }
-    updatePanel(activePanelId, {
-      motionClipData: videoData,
-      motionClipPath: clipPath,
-    });
-    await licenseService.spendCredits(CREDIT_COSTS.motionClip);
     setShowMotionLibrary(false);
+    if (activePanelId) await setPanelClip(activePanelId, `motion_${clipId}`, videoData);
   }
 
-  async function handleVideoTransferComplete(videoData: string, clipPath: string | null) {
-    if (!activePanelId) return;
-    if (!videoData || typeof videoData !== 'string') {
-      console.error('[VideoTransfer] received non-string videoData:', typeof videoData);
-      return;
-    }
-    let savedPath = clipPath;
-    if (!savedPath && window.electronAPI?.saveVideo) {
-      const isMP4 = videoData.startsWith('data:video/mp4');
-      const ext = isMP4 ? 'mp4' : 'webp';
-      const b64 = videoData.replace(/^data:[^;]+;base64,/, '');
-      const saved = await window.electronAPI.saveVideo(
-        b64,
-        `transfer_${activePanelId}_${Date.now()}.${ext}`
-      );
-      if (saved.success) savedPath = saved.filePath ?? null;
-    }
-    updatePanel(activePanelId, {
-      motionClipData: videoData,
-      motionClipPath: savedPath,
-    });
+  async function handleVideoTransferComplete(videoData: string) {
     setShowVideoTransfer(false);
+    if (activePanelId) await setPanelClip(activePanelId, `transfer_${activePanelId}`, videoData);
   }
 
   async function handleVoiceComplete(wavPath: string, characterId: string | null) {
@@ -1504,17 +1256,30 @@ export default function App() {
     if (panel?.voicePath && panel.voicePath !== wavPath) {
       await window.electronAPI?.deleteFile?.(panel.voicePath).catch(() => {});
     }
+    // A panel must last at least as long as its line, or the next panel's voice talks over it.
+    const seconds = await audioSeconds(wavPath);
+    const duration = Math.max(panel?.duration ?? 3, seconds ? Math.ceil(seconds * 2) / 2 : 0);
+    // A new line no longer matches an older lip sync clip.
     updatePanel(activePanelId, {
       voicePath: wavPath,
       voiceCharacterId: characterId,
+      duration,
+      ...(panel?.voicePath !== wavPath ? { lipSyncPath: null, lipSyncData: null } : {}),
     });
     telemetryService.track('voice_generated');
-    setShowVoiceStudio(false);
   }
 
-  function handleLipSyncComplete(videoUrl: string) {
+  async function handleLipSyncComplete(videoData: string) {
     if (!activePanelId) return;
-    updatePanel(activePanelId, { lipSyncPath: videoUrl });
+    updatePanel(activePanelId, { lipSyncData: videoData, lipSyncPath: await saveClip(`lipsync_${activePanelId}`, videoData) });
+    telemetryService.track('lipsync_generated');
+  }
+
+  /** Shows an older image and saves it as the panel's file, so exports use it too. */
+  async function showImage(panelId: string, imageData: string, updates: Partial<Panel>) {
+    updatePanel(panelId, { generatedImageData: imageData, ...updates });
+    const saved = await window.electronAPI?.saveImage(imageData.replace(/^data:image\/[^;]+;base64,/, ''), `panel_${panelId}_${Date.now()}.png`);
+    updatePanel(panelId, { generatedImagePath: saved?.success ? saved.filePath ?? null : null });
   }
 
   function handleUndoEdit(panelId: string) {
@@ -1522,10 +1287,7 @@ export default function App() {
     if (!panel?.editHistory?.length) return;
     const history = [...panel.editHistory];
     const previous = history.pop()!;
-    updatePanel(panelId, {
-      generatedImageData: previous,
-      editHistory: history,
-    });
+    showImage(panelId, previous, { editHistory: history });
   }
 
   function handleRestoreRevision(panelId: string, revision: PanelRevision) {
@@ -1546,10 +1308,7 @@ export default function App() {
     const newRevisions = beforeRestoreRevision
       ? [...remaining, beforeRestoreRevision].slice(-20)
       : remaining;
-    updatePanel(panelId, {
-      generatedImageData: revision.imageData,
-      revisions: newRevisions,
-    });
+    showImage(panelId, revision.imageData, { revisions: newRevisions });
   }
 
   async function handleExportPanel() {
@@ -1561,7 +1320,11 @@ export default function App() {
     });
     if (result.canceled || !result.filePath) return;
     const b64 = activePanel.generatedImageData.replace(/^data:image\/[^;]+;base64,/, '');
-    await window.electronAPI.saveImage(b64, result.filePath);
+    const saved = await window.electronAPI.exportImage(b64, result.filePath);
+    if (!saved.success) {
+      setExportError(saved.error ?? 'The panel could not be exported');
+      setTimeout(() => setExportError(null), 5000);
+    }
   }
 
   async function handleExportPanelWithVoice() {
@@ -1613,23 +1376,25 @@ export default function App() {
     <div className="flex flex-col h-screen bg-gray-950 text-gray-100 overflow-hidden">
       {showWelcome && (
         <WelcomeFlow
-          serviceStatus={serviceStatus}
-          servicesAutoStarted={servicesAutoStarted}
+          drawing={drawing}
+          setup={setup}
           onRefreshServices={() => {
             setServiceStatus({ comfyui: 'checking', ollama: 'checking' });
             checkServicesRef.current?.();
           }}
           onComplete={handleWelcomeComplete}
+          isPro={isPro}
+          onActivateLicense={() => setShowActivateLicense(true)}
           isDismissible={welcomeDismissible}
-          onDismiss={() => { setShowWelcome(false); setWelcomeDismissible(false); }}
+          onDismiss={() => { localStorage.setItem('imagginary_onboarded', '1'); setShowWelcome(false); setWelcomeDismissible(false); }}
         />
       )}
       <TitleBar
         projectTitle={project.title}
-        serviceStatus={serviceStatus}
+        serviceStatus={shownStatus}
         onNewProject={handleNewProject}
         onRenameProject={(title) => setProject((prev) => ({ ...prev, title, updatedAt: Date.now() }))}
-        onSaveProject={handleSave}
+        onSaveProject={() => { void handleSave(); }}
         onLoadProject={handleLoad}
         onGenerateAnimatic={handleGenerateAnimatic}
         onExportMotionComic={handleExportMotionComic}
@@ -1641,12 +1406,12 @@ export default function App() {
         isSaving={isSaving}
         isExporting={isExporting}
         exportProgress={exportProgress}
-        isPro={licenseService.isPro() || licenseService.isStudio()}
+        isPro={isPro}
         isStudio={licenseService.isStudio()}
         currentTier={currentTier}
         tierAccent={tierAccent}
         onActivateLicense={() => setShowActivateLicense(true)}
-        onUpgradeToStudio={() => licenseService.openCheckout('studio')}
+        onUpgradeToStudio={() => { licenseService.openCheckout('studio'); }}
         isExportingMotionComic={isExportingMotionComic}
         motionComicProgress={motionComicProgress}
         hasMotionClips={hasMotionClips}
@@ -1658,9 +1423,9 @@ export default function App() {
 
       {isSharedSession && (
         <SharedStudioPanel
-          projectId={project.id}
           users={sessionUsers}
           connectionStatus={sharedStudioConnectionStatus}
+          missingPictures={missingPictures(project).length}
           onInvite={() => setShowShareModal(true)}
           onLeave={handleLeaveSharedSession}
         />
@@ -1676,19 +1441,43 @@ export default function App() {
       {showSharedStudioOnboarding && (
         <SharedStudioOnboarding
           onClose={() => setShowSharedStudioOnboarding(false)}
-          onConfigured={async () => {
+          onConfigured={() => {
             setShowSharedStudioOnboarding(false);
-            const joined = await sharedStudioService.joinProject(project.id, handleSharedStudioEventRef.current, () => projectRef.current);
-            if (joined) setIsSharedSession(true);
+            void joinShared(project.id);
           }}
+        />
+      )}
+
+      {invite?.needsKey && (
+        <SharedStudioOnboarding
+          inviteUrl={invite.supabaseUrl ?? ''}
+          onClose={() => setInvite(null)}
+          onConfigured={() => {
+            if (invite.hasWork) setInvite({ ...invite, needsKey: false });
+            else void joinShared(invite.projectId);
+          }}
+        />
+      )}
+
+      {isSharedSession && sharedStudioService.isLoading() && (
+        <WaitingForTeam someoneHere={sessionUsers.length > 0} onCancel={() => { void handleLeaveSharedSession(); }} />
+      )}
+
+      {invite && !invite.needsKey && (
+        <OpenInvite
+          title={project.title}
+          onSave={async () => { if (await handleSave()) void joinShared(invite.projectId); }}
+          onDiscard={() => { void joinShared(invite.projectId); }}
+          onClose={() => setInvite(null)}
         />
       )}
 
       {showScriptReader && (
         <ScriptReader
           characters={project.characters}
-          isOllamaConnected={serviceStatus.ollama === 'connected'}
+          canRead={isPro || serviceStatus.ollama === 'connected'}
           onGenerate={handleScriptGenerate}
+          onStop={stopJobs}
           onClose={() => setShowScriptReader(false)}
         />
       )}
@@ -1710,10 +1499,9 @@ export default function App() {
         <LoRATrainer
           onClose={() => setShowLoraTrainer(false)}
           onStyleCreated={(style) => {
-            customStyleService.updateCustomStyleStatus(style.id, style);
-            setCustomStylesLoaded(prev => !prev);
+            setCustomStylesLoaded((prev) => !prev);
+            if (style.trainingStatus === 'training') followTraining(style);
           }}
-          isStudio={licenseService.isStudio()}
         />
       )}
 
@@ -1780,43 +1568,7 @@ export default function App() {
 
         {/* Center */}
         <div className="flex-1 flex flex-col min-h-0 min-w-0">
-          {modelMissing && (
-            <div className="mx-3 mt-2 shrink-0 bg-amber-900/30 border border-amber-700 rounded-lg p-3 flex items-center justify-between gap-3">
-              <p className="text-xs text-amber-300">
-                {modelDownloading
-                  ? `Downloading storyboard model… ${Number(modelDownloadPct).toFixed(1)}%`
-                  : 'Storyboard model not found. Download required to generate panels.'}
-              </p>
-              {!modelDownloading && (
-                <button
-                  onClick={async () => {
-                    if (!window.electronAPI) return;
-                    setModelDownloading(true);
-                    setModelDownloadPct(0);
-                    const cleanup = window.electronAPI.onDownloadModelProgress((data) => {
-                      setModelDownloadPct(data.pct);
-                    });
-                    const result = await window.electronAPI.downloadModels();
-                    cleanup();
-                    setModelDownloading(false);
-                    if (result.success) setModelMissing(false);
-                  }}
-                  className="text-xs bg-amber-700 hover:bg-amber-600 text-white px-3 py-1 rounded shrink-0"
-                >
-                  Download (2GB)
-                </button>
-              )}
-              {modelDownloading && (
-                <div className="w-32 bg-amber-900 rounded-full h-1.5 shrink-0">
-                  <div
-                    className="bg-amber-400 h-1.5 rounded-full transition-all"
-                    style={{ width: `${modelDownloadPct}%` }}
-                  />
-                </div>
-              )}
-            </div>
-          )}
-          {(licenseService.isPro() || licenseService.isStudio()) && !proModelInstalled && !modelMissing && (
+          {isPro && serviceStatus.comfyui === 'connected' && !proModelInstalled && !modelMissing && !proBannerHidden && (
             <div className="mx-3 mt-2 shrink-0 bg-amber-900/30 border border-amber-700 rounded-lg p-3">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-xs text-amber-300">
@@ -1852,7 +1604,9 @@ export default function App() {
                   </div>
                 )}
               </div>
-              <p className="text-xs text-gray-500 mt-1">Cloud generation via FLUX.1 is already active — this is for offline use only.</p>
+              <p className="text-xs text-gray-500 mt-1">Cloud panels already work. This is only for drawing offline.{' '}
+                <button onClick={() => { localStorage.setItem('proModelBannerHidden', '1'); setProBannerHidden(true); }} className="underline hover:text-gray-300">Hide</button>
+              </p>
             </div>
           )}
           <PanelViewer
@@ -1874,26 +1628,30 @@ export default function App() {
               setShowVoiceStudio(true);
             }}
             onClearError={() => setProgress(null)}
-            onCancelAnimate={() => { window.electronAPI?.cancelFalVideo?.(); setProgress(null); }}
-            onCancelInpaint={() => { window.electronAPI?.interruptComfyUI?.(); setProgress(null); }}
-            onCancelPose={isPoseGenerating ? handleCancelPose : undefined}
+            onCancel={isPoseGenerating ? handleCancelPose : stopJobs}
+            onOpenSettings={() => setShowSettings(true)}
             comfyuiConnected={serviceStatus.comfyui === 'connected'}
             wanModelAvailable={wanModelAvailable}
             wanModelWarning={wanModelWarning}
-            isPro={licenseService.isPro() || licenseService.isStudio()}
+            isPro={isPro}
             tierAccent={tierAccent}
             onCursorMove={isSharedSession ? handleCursorMove : undefined}
             collaboratorCursors={isSharedSession ? collaboratorCursors : undefined}
           />
+          {showLocalBar && (
+            <div className="px-6 pt-3 shrink-0 bg-gray-950/80">
+              <LocalSetupBar drawing={drawing} setup={setup} onHide={() => setLocalBarHidden(true)} />
+            </div>
+          )}
           <ShotInput
             value={shotInput}
             onChange={setShotInput}
             onGenerate={handleGenerate}
             onOptionsChange={setShotConstraints}
             isGenerating={activePanelId ? isPanelGenerating(activePanelId) : false}
-            serviceStatus={serviceStatus}
             disabled={false}
-            estimatedSeconds={(licenseService.isPro() || licenseService.isStudio()) ? null : estimatedGenerationSeconds}
+            isPro={isPro}
+            estimatedSeconds={isPro ? null : estimatedGenerationSeconds}
             onUpgradeClick={() => setShowActivateLicense(true)}
           />
         </div>
@@ -1904,14 +1662,14 @@ export default function App() {
             panel={activePanel}
             characters={project.characters}
             projectAspectRatioId={project.aspectRatioId}
-            onUpdatePanel={(updates) => activePanelId && updatePanel(activePanelId, updates)}
+            ownStyle={!!project.style?.loraUrl}
+            onUpdatePanel={handleUpdatePanel}
             onUpdateStructuredPrompt={handleUpdateStructuredPrompt}
             onGenerate={handleRegenerate}
             onRegenerate={handleRegenerate}
             onExportPanel={handleExportPanel}
             onExportPanelWithVoice={activePanel?.voicePath && activePanel?.generatedImagePath ? handleExportPanelWithVoice : undefined}
             isGenerating={activePanelId ? isPanelGenerating(activePanelId) : false}
-            activeStyleProfile={project.style}
           />
         </div>
       </div>
@@ -1920,9 +1678,12 @@ export default function App() {
       {showPoseEditor && activePanel && (
         <PoseEditor
           panel={activePanel}
-          isPro={licenseService.isPro() || licenseService.isStudio()}
+          isPro={isPro}
           isGenerating={isPoseGenerating}
           onGenerate={handleGeneratePoseAnimation}
+          needsModel={poseNeedsModel}
+          onModelInstalled={() => setPoseNeedsModel(false)}
+          onUpgrade={() => { setShowPoseEditor(false); setShowActivateLicense(true); }}
           onClose={() => setShowPoseEditor(false)}
         />
       )}
@@ -1931,9 +1692,10 @@ export default function App() {
       {showMotionLibrary && activePanel && (
         <MotionLibrary
           panel={activePanel}
-          isPro={licenseService.isPro() || licenseService.isStudio()}
-          comfyuiConnected={serviceStatus.comfyui === 'connected'}
+          isPro={isPro}
           onApply={handleApplyMotionClip}
+          onUseOwnVideo={() => { setShowMotionLibrary(false); setShowVideoTransfer(true); }}
+          onOpenSettings={() => { setShowMotionLibrary(false); setShowSettings(true); }}
           onClose={() => setShowMotionLibrary(false)}
           onUpgrade={() => setShowActivateLicense(true)}
         />
@@ -1943,9 +1705,9 @@ export default function App() {
       {showVideoTransfer && activePanel && (
         <VideoTransfer
           panel={activePanel}
-          characters={project.characters}
-          isPro={licenseService.isPro() || licenseService.isStudio()}
+          isPro={isPro}
           onComplete={handleVideoTransferComplete}
+          onOpenSettings={() => { setShowVideoTransfer(false); setShowSettings(true); }}
           onClose={() => setShowVideoTransfer(false)}
           onUpgrade={() => setShowActivateLicense(true)}
         />
@@ -1956,12 +1718,12 @@ export default function App() {
         <VoiceStudio
           panel={activePanel}
           characters={project.characters}
-          isPro={licenseService.isPro() || licenseService.isStudio()}
+          isPro={isPro}
           isStudio={licenseService.isStudio()}
           isVoiceGenerating={isVoiceGenerating(activePanel.id)}
+          onUpgrade={() => { setShowVoiceStudio(false); setShowActivateLicense(true); }}
           onComplete={handleVoiceComplete}
           onLipSyncComplete={handleLipSyncComplete}
-          onOpenSettings={() => { setShowVoiceStudio(false); setShowSettings(true); }}
           onClose={() => setShowVoiceStudio(false)}
           onVoiceGenerationStart={(panelId) => setVoiceGenerating(panelId, 'generating')}
           onVoiceGenerationEnd={(panelId) => setVoiceGenerating(panelId, 'idle')}
@@ -1971,8 +1733,10 @@ export default function App() {
       {/* Settings modal */}
       {showSettings && (
         <SettingsModal
-          isPro={licenseService.isPro() || licenseService.isStudio()}
+          isPro={isPro}
           isStudio={licenseService.isStudio()}
+          drawing={drawing}
+          setup={setup}
           onClose={() => setShowSettings(false)}
         />
       )}

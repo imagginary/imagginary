@@ -20,6 +20,9 @@ const ANGLE_MAP: Array<{ patterns: RegExp; view: MultiViewAngle }> = [
   { patterns: /high.?angle|bird/i,                      view: 'front' },
 ];
 
+/** Characters saved before each one had a single reference image. */
+type LegacyCharacter = Omit<Character, 'referenceImagePath'> & { referenceImages?: Record<string, string> };
+
 export class CharacterLibraryService {
   private characters: Map<string, Character> = new Map();
 
@@ -31,12 +34,11 @@ export class CharacterLibraryService {
   }
 
   /** Migrate legacy Character shapes (referenceImages map) to new schema */
-  private migrate(c: Character): Character {
+  private migrate(c: Character | LegacyCharacter): Character {
     // Check for field presence, not truthiness — a new-schema character with no
     // image set will have referenceImagePath: null, which is falsy but correct.
     if ('referenceImagePath' in c) return c; // already new shape
-    const legacy = c as Character & { referenceImages?: Record<string, string> };
-    const firstImg = Object.values(legacy.referenceImages ?? {})[0] ?? null;
+    const firstImg = Object.values(c.referenceImages ?? {})[0] ?? null;
     return {
       ...c,
       referenceImagePath: firstImg,
@@ -84,7 +86,7 @@ export class CharacterLibraryService {
   update(id: string, updates: Partial<Character>): Character | null {
     const existing = this.characters.get(id);
     if (!existing) return null;
-    const updated = { ...existing, ...updates };
+    const updated = { ...existing, ...updates, updatedAt: Date.now() };
     this.characters.set(id, updated);
     return updated;
   }

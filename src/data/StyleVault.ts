@@ -5,7 +5,6 @@
  *  - Zero style data lives outside this file.
  *  - All user-facing strings are exported constants — never inline them in components.
  *  - Community styles work without any LoRA.
- *  - Pro styles include a loraName placeholder; generation code checks existence before injecting.
  *  - previewImageUrl is null for all styles now — the field exists for a future asset pass.
  */
 
@@ -13,8 +12,7 @@ import { StyleProfile } from '../types';
 
 // ── User-facing strings ───────────────────────────────────────────────────────
 
-export const PRO_STYLE_UNAVAILABLE_MESSAGE =
-  'Pro styles require a LoRA model — available when Pro tier launches.';
+export const PRO_STYLE_MESSAGE = 'This style is part of Pro. Choose Upgrade at the top to unlock it.';
 
 export const STYLE_CHANGE_WARNING =
   'Changing style affects future generations only. Existing panels are unchanged.';
@@ -98,15 +96,13 @@ export const STYLE_ARCHITECTURAL_SKETCH: StyleProfile = {
   previewImageUrl: null,
 };
 
-// ── Pro styles — loraName values are PLACEHOLDERS not yet installed ───────────
-// Generation code must call resolveLoraName() before injecting.
-// If the LoRA is absent, generation proceeds without it (silent console warning).
+// ── Pro styles — described in words, like the community styles ────────────────
 
 export const STYLE_GHIBLI_WATERCOLOUR: StyleProfile = {
   id: 'ghibli-watercolour',
   name: 'Ghibli Watercolour',
   description: 'Soft painterly brushwork, warm palette, hand-painted backgrounds — Studio Ghibli aesthetic',
-  loraName: 'ghibli_watercolour_v2', // PLACEHOLDER — LoRA not yet available
+  loraName: null,
   promptSuffix:
     'studio ghibli watercolour style, soft painterly brushwork, warm pastel palette, hand-painted animation background, whimsical atmosphere, gentle light, lush environment detail',
   negativePrompt:
@@ -119,7 +115,7 @@ export const STYLE_COMIC_BOOK_BOLD: StyleProfile = {
   id: 'comic-book-bold',
   name: 'Comic Book Bold',
   description: 'Thick outlines, cel shading, vibrant flat colors — superhero comic action panels',
-  loraName: 'comic_bold_v1', // PLACEHOLDER — LoRA not yet available
+  loraName: null,
   promptSuffix:
     'bold comic book art, thick black outlines, cel shading, vibrant flat colors, action lines, dynamic composition, superhero comic style, Ben-Day dots, halftone',
   negativePrompt:

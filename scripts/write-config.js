@@ -1,12 +1,8 @@
 /**
- * write-config.js — run by CI before npm run dist.
+ * Writes resources/config.json, which the app reads when it starts. CI runs this before packaging.
  *
- * Reads DODO_API_KEY, DODO_PRO_CHECKOUT_URL, DODO_STUDIO_CHECKOUT_URL
- * from environment (GitHub Actions secrets) and writes resources/config.json,
- * which electron.mjs reads at app startup.
- *
- * The file is gitignored so the real key is never committed.
- * Local dev falls back to process.env directly (e.g. via a local .env loader).
+ * Everything in this file can be read by anyone who installs the app. Never add a
+ * provider or payment key here: those belong in the Supabase function secrets.
  */
 
 const fs   = require('fs');
@@ -14,15 +10,7 @@ const path = require('path');
 
 const cfg = {
   LICENSE_HMAC_SECRET:             process.env.LICENSE_HMAC_SECRET             || '',
-  DEEPSEEK_API_KEY:                process.env.DEEPSEEK_API_KEY                || '',
-  FAL_API_KEY:                     process.env.FAL_API_KEY                     || '',
-  GEMINI_API_KEY:                  process.env.GEMINI_API_KEY                  || '',
-  SYNCSO_API_KEY:                  process.env.SYNCSO_API_KEY                  || '',
-  CARTESIA_API_KEY:                process.env.CARTESIA_API_KEY                || '',
-  ELEVENLABS_API_KEY:              process.env.ELEVENLABS_API_KEY              || '',
   UMAMI_WEBSITE_ID:                process.env.UMAMI_WEBSITE_ID                || '',
-  DODO_API_KEY:                    process.env.DODO_API_KEY                    || '',
-  DODO_API_BASE:                   process.env.DODO_API_BASE                   || 'https://live.dodopayments.com',
   DODO_PRO_CHECKOUT_URL:           process.env.DODO_PRO_CHECKOUT_URL           || 'https://checkout.dodopayments.com/buy/pdt_0NfSlPakjsXHejKSZgxND',
   DODO_STUDIO_CHECKOUT_URL:        process.env.DODO_STUDIO_CHECKOUT_URL        || 'https://checkout.dodopayments.com/buy/pdt_0NfSlpx2ktThlKQivLq6X',
   DODO_PRO_ANNUAL_CHECKOUT_URL:    process.env.DODO_PRO_ANNUAL_CHECKOUT_URL    || '',
@@ -36,7 +24,7 @@ const cfg = {
 };
 
 // LICENSE_HMAC_SECRET is security-critical — abort the build if it's absent
-// so we never ship a package where license forgery is trivially possible.
+// so the saved license cannot be edited by hand.
 if (!cfg.LICENSE_HMAC_SECRET && process.env.CI) {
   console.error('[write-config] FATAL: LICENSE_HMAC_SECRET is not set. Refusing to produce a packaged build without it.');
   process.exit(1);

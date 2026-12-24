@@ -12,6 +12,12 @@ exports.default = async function notarizing(context) {
     return;
   }
 
+  // electron-builder does not sign the builds of pull requests, and Apple refuses an unsigned app.
+  if (process.env.GITHUB_BASE_REF) {
+    console.log('Skipping notarization — builds of pull requests are not signed');
+    return;
+  }
+
   const appName = context.packager.appInfo.productFilename;
   const appPath = `${appOutDir}/${appName}.app`;
   const keyPath = path.join(os.homedir(), '.appstoreconnect', 'private_keys', `AuthKey_${process.env.APPLE_API_KEY_ID}.p8`);

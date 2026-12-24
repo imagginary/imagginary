@@ -4,7 +4,11 @@ import { ProFeatureGate } from './ProFeatureGate';
 import { Panel, PanelRevision, GenerationProgress } from '../types';
 import { AspectRatio, getAspectRatio, DEFAULT_ASPECT_RATIO_ID } from '../data/AspectRatios';
 import { settingsService } from '../services/SettingsService';
-import { licenseService, CREDIT_COSTS } from '../services/LicenseService';
+import { licenseService, creditCost } from '../services/LicenseService';
+import { FEATURES } from '../../supabase/functions/_shared/pricing';
+import { fileUrl } from '../services/LipSyncService';
+import type { MotionEngine } from '../services/ComfyUIService';
+import MotionEnginePicker, { motionEngineNote, useMotionEngine } from './MotionEnginePicker';
 
 interface PanelViewerProps {
   panel: Panel | null;
@@ -12,7 +16,7 @@ interface PanelViewerProps {
   effectiveAspectRatio?: AspectRatio;
   onInpaintEdit?: (panelId: string, maskData: string, editDescription: string) => void;
   onUndoEdit?: (panelId: string) => void;
-  onAnimatePanel?: (panelId: string, motionDescription: string, motionEngine: 'seedance' | 'seedance2' | 'veo') => void;
+  onAnimatePanel?: (panelId: string, motionDescription: string, motionEngine: MotionEngine) => void;
   onClearMotion?: (panelId: string) => void;
   onRemoveVoice?: (panelId: string) => void;
   onRestoreRevision?: (panelId: string, revision: PanelRevision) => void;
@@ -22,9 +26,8 @@ interface PanelViewerProps {
   onOpenVoiceStudio?: () => void;
   onOpenSettings?: () => void;
   onClearError?: () => void;
-  onCancelAnimate?: () => void;
-  onCancelInpaint?: () => void;
-  onCancelPose?: () => void;
+  /** Stops whatever is running on this panel. */
+  onCancel?: () => void;
   comfyuiConnected?: boolean;
   wanModelAvailable?: boolean | null;
   wanModelWarning?: string;
@@ -83,9 +86,7 @@ export default function PanelViewer({
   onOpenVoiceStudio,
   onOpenSettings,
   onClearError,
-  onCancelAnimate,
-  onCancelInpaint,
-  onCancelPose,
+  onCancel,
   comfyuiConnected,
   wanModelAvailable,
   wanModelWarning,
@@ -119,10 +120,7 @@ export default function PanelViewer({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [compareRevisionId, setCompareRevisionId] = useState<string | null>(null);
   const [isPlayingVoice, setIsPlayingVoice] = useState(false);
-  const [motionEngine, setMotionEngine] = useState<'seedance' | 'seedance2' | 'veo'>(
-    () => (localStorage.getItem('motionEngine') as 'seedance' | 'seedance2' | 'veo') || 'seedance'
-  );
-  const [veoKeyConfigured, setVeoKeyConfigured] = useState(false);
+  const [motionEngine, setMotionEngine] = useMotionEngine();
 
   // Pro gate tooltip visibility
   const [showAnimateGate, setShowAnimateGate] = useState(false);
@@ -163,13 +161,13 @@ export default function PanelViewer({
     }
   }, [animateMode]);
 
-  // Exit animate mode whenever a clip is applied externally (e.g. from Motion Library)
-  // while generation is not in progress. This returns the toolbar to its default state.
+  // Play a new clip as soon as it is ready, whichever tool made it.
+  const shownClip = useRef({ id: panel?.id, clip: panel?.motionClipData });
   useEffect(() => {
-    if (panel?.motionClipData && !isGenerating) {
-      setAnimateMode(false);
-    }
-  }, [panel?.motionClipData]);
+    const before = shownClip.current;
+    shownClip.current = { id: panel?.id, clip: panel?.motionClipData };
+    if (before.id === panel?.id && panel?.motionClipData && panel.motionClipData !== before.clip) setAnimateMode(true);
+  }, [panel?.id, panel?.motionClipData]);
 
   // Clear canvas when entering edit mode
   useEffect(() => {
@@ -189,16 +187,6 @@ export default function PanelViewer({
         panelAudioRef.current = null;
       }
     };
-  }, []);
-
-  // Persist motion engine selection
-  useEffect(() => {
-    localStorage.setItem('motionEngine', motionEngine);
-  }, [motionEngine]);
-
-  // Check whether the user's Veo API key is configured
-  useEffect(() => {
-    window.electronAPI?.checkVeoKey?.().then((r) => setVeoKeyConfigured(r.configured)).catch(() => {});
   }, []);
 
   // Dismiss gate tooltips on any outside click
@@ -295,12 +283,9 @@ export default function PanelViewer({
   }
 
   /** Export mask: white = painted (change), black = untouched (preserve) */
-  function exportMask(): string {
+  function exportMask(W: number, H: number): string {
     const canvas = canvasRef.current;
     if (!canvas) return '';
-
-    const W = aspectRatio.width;
-    const H = aspectRatio.height;
 
     const exportCanvas = document.createElement('canvas');
     exportCanvas.width = W;
@@ -333,9 +318,13 @@ export default function PanelViewer({
     return exportCanvas.toDataURL('image/png');
   }
 
-  function handleApplyEdit() {
-    if (!panel || !hasMask || !editDescription.trim() || !onInpaintEdit) return;
-    const maskData = exportMask();
+  async function handleApplyEdit() {
+    if (!panel?.generatedImageData || !hasMask || !editDescription.trim() || !onInpaintEdit) return;
+    // The mask must match the picture, which can be larger than the panel's nominal size.
+    const picture = new Image();
+    picture.src = panel.generatedImageData;
+    await picture.decode().catch(() => {});
+    const maskData = exportMask(picture.naturalWidth || aspectRatio.width, picture.naturalHeight || aspectRatio.height);
     onInpaintEdit(panel.id, maskData, editDescription.trim());
     setEditMode(false);
     setEditDescription('');
@@ -373,7 +362,7 @@ export default function PanelViewer({
     ? revisions.find((r) => r.id === compareRevisionId) ?? null
     : null;
 
-  const inpaintsExhausted = isPro && !licenseService.hasCredits(CREDIT_COSTS.inpaint);
+  const inpaintsExhausted = isPro && !licenseService.hasCredits(creditCost('inpaint'));
   const daysUntilReset = licenseService.getDaysUntilNextCredit();
 
   const canEdit = !!panel?.generatedImageData && !isGenerating;
@@ -392,7 +381,7 @@ export default function PanelViewer({
       return;
     }
     panelAudioRef.current?.pause();
-    const audio = new Audio(`file://${panel!.voicePath}`);
+    const audio = new Audio(fileUrl(panel!.voicePath!));
     panelAudioRef.current = audio;
     audio.onended = () => setIsPlayingVoice(false);
     audio.play();
@@ -409,7 +398,7 @@ export default function PanelViewer({
           <p className="text-xs text-gray-500 mb-4 leading-relaxed">
             Full panel revision history and version compare is a Pro feature. See every version, compare side-by-side, and restore any previous version.
           </p>
-          <button className="w-full px-4 py-2 bg-imagginary-500 hover:bg-imagginary-400 text-black text-sm font-semibold rounded-lg transition-colors mb-3">
+          <button onClick={() => { handleCloseHistory(); onUpgrade?.(); }} className="w-full px-4 py-2 bg-imagginary-500 hover:bg-imagginary-400 text-black text-sm font-semibold rounded-lg transition-colors mb-3">
             Upgrade to Pro — $19/month
           </button>
           <button
@@ -644,7 +633,6 @@ export default function PanelViewer({
                 src={panel?.motionClipData ?? undefined}
                 autoPlay
                 loop
-                muted
                 controls
                 className="w-full h-full object-contain"
               />
@@ -699,8 +687,8 @@ export default function PanelViewer({
           {panel && !panel.generatedImageData && !isGenerating && !hasError && (
             <div className="absolute inset-0 flex flex-col items-center justify-center text-gray-700">
               <ImageOff className="w-12 h-12 mb-3" />
-              <p className="text-sm">No image generated yet</p>
-              <p className="text-xs mt-1 text-gray-800">Describe the shot below and click Generate</p>
+              <p className="text-sm">{panel.sharedPicture?.missing ? 'This picture has not arrived yet' : 'No image generated yet'}</p>
+              <p className="text-xs mt-1 text-gray-800">{panel.sharedPicture?.missing ? 'It comes from a teammate who has the project open' : 'Describe the shot below and click Generate'}</p>
             </div>
           )}
 
@@ -725,10 +713,12 @@ export default function PanelViewer({
                   </p>
                   <p className="text-xs text-gray-500 mt-1">
                     {progress?.status === 'parsing'
-                      ? 'LLM parsing...'
-                      : progress?.status === 'animating'
-                        ? '~3–8 min on Apple Silicon · Faster in Pro via cloud'
-                        : 'ComfyUI generating...'}
+                      ? 'Reading your description…'
+                      : isPro
+                        ? 'Credits come back if this fails'
+                        : isAnimating
+                          ? '3–8 minutes on Apple Silicon · faster in Pro, in the cloud'
+                          : 'Drawing on this computer'}
                   </p>
                 </div>
                 <div className="w-48 h-1.5 bg-gray-800 rounded-full overflow-hidden">
@@ -738,24 +728,15 @@ export default function PanelViewer({
                   />
                 </div>
                 <p className="text-xs text-gray-600 font-mono">{(progress?.progress ?? 0).toFixed(1)}%</p>
-                {isAnimating && (
+                {isAnimating && !isPro && (
                   <p className="text-[10px] text-gray-600 text-center max-w-48">
                     Wan 2.2 generation takes 3–5 minutes locally.
                     Keep this window open.
                   </p>
                 )}
-                {progress?.status === 'generating' && editMode && onCancelInpaint && (
+                {onCancel && (
                   <button
-                    onClick={onCancelInpaint}
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs text-gray-500 hover:text-gray-300 hover:bg-gray-800 transition-colors"
-                  >
-                    <X className="w-3 h-3" />
-                    Cancel
-                  </button>
-                )}
-                {progress?.status === 'animating' && onCancelPose && (
-                  <button
-                    onClick={onCancelPose}
+                    onClick={onCancel}
                     className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs text-gray-500 hover:text-gray-300 hover:bg-gray-800 transition-colors"
                   >
                     <X className="w-3 h-3" />
@@ -781,8 +762,8 @@ export default function PanelViewer({
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
-              <AlertCircle className="w-10 h-10 text-red-500 mb-3" />
-              <p className="text-sm text-red-400 font-medium">{progress?.message ?? 'Generation Failed'}</p>
+              <AlertCircle className={`w-10 h-10 mb-3 ${progress?.waiting ? 'text-imagginary-400' : 'text-red-500'}`} />
+              <p className={`text-sm font-medium ${progress?.waiting ? 'text-gray-200' : 'text-red-400'}`}>{progress?.message ?? 'Generation Failed'}</p>
               <p className="text-xs text-gray-500 mt-1 px-6 text-center">{progress?.error}</p>
               {progress?.errorLink && (
                 <button
@@ -901,12 +882,12 @@ export default function PanelViewer({
                     ? 'Animate — Pro feature'
                     : hasClip
                       ? 'View or regenerate the motion clip for this panel'
-                      : 'Animate this panel with camera movement and motion. Pro uses Seedance or Veo cloud (~1–2 min).'
+                      : 'Animate this panel with camera movement and motion. Runs in the cloud, about a minute.'
                 }
               >
                 {!isPro && <Lock className="w-3 h-3" />}
                 {isPro && <Film className="w-3 h-3" />}
-                {animateMode ? 'Animating…' : hasClip ? 'Clip Ready' : 'Animate'}
+                {hasClip ? (animateMode ? 'Hide Clip' : 'Play Clip') : 'Animate'}
               </button>
               {showAnimateGate && (
                 <div
@@ -915,8 +896,8 @@ export default function PanelViewer({
                 >
                   <ProFeatureGate
                     feature="Animate"
-                    description="Bring your storyboard panels to life with AI-generated motion clips. Choose Seedance (fast) or Veo 3.1 (premium quality) — no GPU needed."
-                    highlight="Seedance 1.5: ~2 min, 35 credits · Seedance 2.0: 160 credits · Veo 3.1: BYOK"
+                    description="Bring your storyboard panels to life with AI-generated motion clips, made in the cloud — no GPU needed."
+                    highlight={`${creditCost('motion')} credits per clip with sound · Premium: ${creditCost('motion_premium')} credits`}
                     onUpgrade={() => { setShowAnimateGate(false); onUpgrade?.(); }}
                     tierRequired="pro"
                   />
@@ -958,7 +939,7 @@ export default function PanelViewer({
                   <ProFeatureGate
                     feature="Pose Engine"
                     description="Select a pose template and generate your character in that exact pose. Perfect for action shots and specific blocking."
-                    highlight="ControlNet · outputs a new panel image · 6 credits"
+                    highlight={`Makes a new panel image · ${creditCost('pose')} credits`}
                     onUpgrade={() => { setShowPoseGate(false); onUpgrade?.(); }}
                     tierRequired="pro"
                   />
@@ -991,8 +972,8 @@ export default function PanelViewer({
                 >
                   <ProFeatureGate
                     feature="Motion Library"
-                    description="Browse 40+ cinematic motion clips — dolly push, handheld shake, whip pan, and more. Apply any clip to your panel in one click."
-                    highlight="Seedance 1.5 cloud · ~2 min per clip · 35 credits"
+                    description="Browse ready-made character movements — walk, turn, wave, fall and more — and apply one to your panel in a click."
+                    highlight={`Clips with sound · ${creditCost('motion')} credits each`}
                     onUpgrade={() => { setShowMotionLibraryGate(false); onUpgrade?.(); }}
                     tierRequired="pro"
                   />
@@ -1025,8 +1006,8 @@ export default function PanelViewer({
                 >
                   <ProFeatureGate
                     feature="Video Transfer"
-                    description="Upload a reference video and describe the motion. AI analyzes the movement and animates your panel to match — no skeleton setup needed."
-                    highlight="Powered by Gemini + Seedance · ~2 min · 35 credits"
+                    description="Film a movement on your phone and your panel's character repeats it."
+                    highlight={`Up to ${FEATURES.motion_transfer.maxUnits} seconds · ${FEATURES.motion_transfer.credits} credits per second`}
                     onUpgrade={() => { setShowVideoTransferGate(false); onUpgrade?.(); }}
                     tierRequired="pro"
                   />
@@ -1043,7 +1024,7 @@ export default function PanelViewer({
                   ? 'text-emerald-400 hover:text-emerald-300 hover:bg-emerald-900/20'
                   : 'text-gray-500 hover:text-gray-300 hover:bg-gray-800'
               }`}
-              title="Voice Layer — generate character dialogue with AI voice synthesis (Pro)"
+              title="Voice — give this panel a spoken line"
             >
               <Mic className="w-3 h-3" />
               {panel?.voicePath ? 'Voice Ready' : 'Voice'}
@@ -1127,14 +1108,13 @@ export default function PanelViewer({
       {/* Edit mode nudges — credit exhaustion takes priority over missing-key hint */}
       {editMode && inpaintsExhausted && (
         <p className="text-[10px] text-amber-500 px-6 pb-1">
-          {`Insufficient credits (need ${CREDIT_COSTS.inpaint}, have ${licenseService.getRemainingCredits()}).`}{' '}
-          <button onClick={onOpenSettings} className="underline ml-1">Add your own Fal.ai key</button>
-          {' '}to continue, or {daysUntilReset} day{daysUntilReset !== 1 ? 's' : ''} until next credit allocation.
+          {`Editing in the cloud needs ${creditCost('inpaint')} credits and you have ${licenseService.getRemainingCredits()}. Edits now use your local engine.`}
+          {daysUntilReset !== null && ` New credits arrive in ${daysUntilReset} day${daysUntilReset === 1 ? '' : 's'}.`}
         </p>
       )}
       {editMode && !isPro && (
         <p className="text-xs text-gray-500 text-center px-6 pb-1">
-          ✦ Upgrade to Pro for cloud inpainting via FLUX.1 — faster and higher quality
+          ✦ Pro edits in the cloud — faster, and no local setup needed
         </p>
       )}
 
@@ -1182,64 +1162,12 @@ export default function PanelViewer({
                 className="w-full bg-gray-800 border border-gray-700 focus:border-violet-500 rounded px-3 py-2 text-sm text-gray-100 placeholder-gray-600 outline-none transition-colors resize-none"
               />
 
-              {/* Motion engine selector — Pro/Studio only */}
-              {isPro && (
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-gray-500">Engine:</span>
-                    <div className="flex rounded-lg overflow-hidden border border-gray-700">
-                      <button
-                        onClick={() => setMotionEngine('seedance')}
-                        className={`px-3 py-1.5 text-xs transition-colors ${
-                          motionEngine === 'seedance'
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-gray-900 text-gray-400 hover:text-white'
-                        }`}
-                      >
-                        <div className="font-medium">Seedance 1.5</div>
-                        <div className="text-[10px] opacity-75">~2 min · 35 credits</div>
-                      </button>
-                      <button
-                        onClick={() => setMotionEngine('seedance2')}
-                        className={`px-3 py-1.5 text-xs transition-colors border-l border-gray-700 ${
-                          motionEngine === 'seedance2'
-                            ? 'bg-blue-500 text-white'
-                            : 'bg-gray-900 text-gray-400 hover:text-white'
-                        }`}
-                      >
-                        <div className="font-medium">Seedance 2.0 ✦</div>
-                        <div className="text-[10px] opacity-75">~2 min · 160 credits</div>
-                      </button>
-                      <button
-                        onClick={() => setMotionEngine('veo')}
-                        className={`px-3 py-1.5 text-xs transition-colors border-l border-gray-700 ${
-                          motionEngine === 'veo'
-                            ? 'bg-violet-600 text-white'
-                            : 'bg-gray-900 text-gray-400 hover:text-white'
-                        }`}
-                      >
-                        <div className="font-medium">Veo 3.1 ✦</div>
-                        <div className="text-[10px] opacity-75">BYOK · ~1 min</div>
-                      </button>
-                    </div>
-                  </div>
-                  {motionEngine === 'veo' && !veoKeyConfigured && (
-                    <p className="text-xs text-amber-400">
-                      ⚠ Add your Google AI API key in Settings to use Veo 3.1 — generations are billed to your Google account.{' '}
-                      <button onClick={onOpenSettings} className="text-violet-400 underline">Open Settings →</button>
-                    </p>
-                  )}
-                </div>
-              )}
+              {isPro && <MotionEnginePicker engine={motionEngine} onChange={setMotionEngine} disabled={isGenerating} onOpenSettings={onOpenSettings} />}
 
               {/* Duration info */}
               {isPro ? (
                 <p className="text-xs text-gray-500">
-                  {motionEngine === 'veo'
-                    ? 'Motion clip via Veo 3.1 — billed to your Google account, no Imagginary credits charged'
-                    : motionEngine === 'seedance2'
-                      ? 'Motion clip via Seedance 2.0 Fast · typically ~2 min · credits deducted on completion'
-                      : 'Motion clip via Seedance 1.5 Pro · typically ~2 min · credits deducted on completion'}
+                  {motionEngineNote(motionEngine)}
                 </p>
               ) : (
                 <p className="text-[10px] text-gray-600">
@@ -1267,7 +1195,7 @@ export default function PanelViewer({
                   )}
                 </button>
                 <button
-                  onClick={() => { setAnimateMode(false); onCancelAnimate?.(); }}
+                  onClick={() => setAnimateMode(false)}
                   className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs text-gray-500 hover:text-gray-300 hover:bg-gray-800 transition-colors"
                 >
                   <X className="w-3 h-3" />

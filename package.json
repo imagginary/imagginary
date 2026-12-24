@@ -1,6 +1,6 @@
 {
   "name": "imagginary",
-  "version": "1.0.94",
+  "version": "1.0.97",
   "description": "Imagginary — local-first AI storyboard generator for filmmakers",
   "main": "public/electron.mjs",
   "scripts": {
@@ -12,7 +12,11 @@
     "start": "electron .",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run prebuild && npm run build && electron-builder",
-    "setup:ollama": "bash scripts/download-ollama.sh"
+    "setup:ollama": "bash scripts/download-ollama.sh",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test \"tests/*.test.mjs\"",
+    "credits": "node scripts/credits.mjs",
+    "compare-models": "node scripts/compare-models.mjs"
   },
   "keywords": [
     "storyboard",
@@ -39,8 +43,7 @@
       "node_modules/**/*"
     ],
     "asarUnpack": [
-      "resources/**/*",
-      "public/loading.html"
+      "resources/**/*"
     ],
     "mac": {
       "category": "public.app-category.graphics-design",
@@ -88,6 +91,10 @@
         {
           "from": "resources/sounds",
           "to": "sounds"
+        },
+        {
+          "from": "resources/voices",
+          "to": "voices"
         }
       ]
     },
@@ -125,6 +132,10 @@
         {
           "from": "resources/sounds",
           "to": "sounds"
+        },
+        {
+          "from": "resources/voices",
+          "to": "voices"
         }
       ]
     },
@@ -178,6 +189,10 @@
         {
           "from": "resources/sounds",
           "to": "sounds"
+        },
+        {
+          "from": "resources/voices",
+          "to": "voices"
         }
       ]
     },
@@ -224,6 +239,7 @@
     "@types/three": "^0.184.1",
     "electron-store": "^11.0.2",
     "electron-updater": "^6.8.3",
+    "fflate": "^0.8.3",
     "jspdf": "^4.2.1",
     "lucide-react": "^1.8.0",
     "react": "^19.2.5",
