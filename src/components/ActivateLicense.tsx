@@ -171,6 +171,7 @@ function CommunityView({ onLicenseChange, onClose }: { onLicenseChange: () => vo
           </button>
         </div>
       </div>
+      <p className="text-[11px] text-gray-500 text-center">Pro and Studio are only for people who are 18 or older.</p>
 
       {/* Divider */}
       <div className="flex items-center gap-3">

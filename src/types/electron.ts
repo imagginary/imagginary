@@ -87,6 +87,9 @@ export interface ElectronAPI {
   startLocalSetup: () => Result;
   stopLocalSetup: () => Result;
   onLocalSetup: (cb: (state: LocalSetupState) => void) => Unsubscribe;
+  /** The cloud services are for adults only. */
+  isAdultConfirmed: () => Promise<boolean>;
+  confirmAdult: () => Promise<boolean>;
   /** The new version that only needs a restart, or null. */
   getReadyUpdate: () => Promise<string | null>;
   installUpdate: () => Promise<boolean>;

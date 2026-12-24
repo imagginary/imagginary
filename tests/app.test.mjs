@@ -50,6 +50,23 @@ test('built-in voices match language first, then gender', () => {
   assert.equal(versionAtLeast('edge-tts 7.10.0', '7.4.2'), true);
 });
 
+test('nothing is sent to the cloud before the user has confirmed that they are an adult', async (t) => {
+  const b = backend({ polls: 1, media: { 'image.png': Buffer.from('PNG') } });
+  const server = await serve(b);
+  t.after(server.close);
+  let adult = false, asked = 0;
+  const fetchFn = (url, init) => { asked++; return String(url).startsWith(server.url) ? fetch(url, init) : b.provider.fetch(url, init); };
+  const client = createCloudClient({ url: server.url, anonKey: 'anon', getLicenseKey: () => 'PRO', isAdult: () => adult, fetchFn, sleep: async () => {} });
+  const tooYoung = (e) => e.code === 'age';
+  await assert.rejects(client.run('panel', { prompt: 'a cat' }), tooYoung);
+  await assert.rejects(client.upload(Buffer.from('abc'), 'image/png', 'x.png'), tooYoung);
+  for (const action of ['parse', 'describe_motion', 'clone_voice', 'speak', 'submit']) await assert.rejects(client.call(action), tooYoung);
+  assert.equal(asked, 0);
+  await client.call('balance'); // the license itself can be used and checked
+  adult = true;
+  assert.equal((await client.run('panel', { prompt: 'a cat' })).toString(), 'PNG');
+});
+
 test('the app gets its picture from the backend over HTTP, and reports problems clearly', async (t) => {
   const b = backend({ polls: 2, media: { 'image.png': Buffer.from('PNG') } });
   const server = await serve(b);

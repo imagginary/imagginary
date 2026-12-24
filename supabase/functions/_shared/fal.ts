@@ -38,27 +38,33 @@ function isJobError(body: string): boolean {
   try { return Array.isArray(JSON.parse(body).detail) && JSON.parse(body).detail.some((x: any) => typeof x?.type === 'string'); } catch { return false; }
 }
 
+const ONE_DAY = 86_400;
+
 export function falClient(apiKey: string, fetchFn: typeof fetch) {
   const auth = { Authorization: `Key ${apiKey}` };
   return {
     async createUpload(contentType: string, fileName: string): Promise<{ upload_url: string; file_url: string }> {
       const r = await fetchFn('https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3', {
         method: 'POST',
-        // What users upload is only needed while their job runs, so it is deleted after a day.
-        headers: { ...auth, 'Content-Type': 'application/json', 'X-Fal-Object-Lifecycle': JSON.stringify({ expiration_duration_seconds: 86400 }) },
+        // What users upload is only needed while their job runs.
+        headers: { ...auth, 'Content-Type': 'application/json', 'X-Fal-Object-Lifecycle': JSON.stringify({ expiration_duration_seconds: ONE_DAY }) },
         body: JSON.stringify({ content_type: contentType, file_name: fileName }),
       });
       if (!r.ok) throw refused('The upload service', r.status, describe(await r.text()));
       return await r.json();
     },
 
-    /** `keep`: store the result for good. Fal deletes results after a week or more by default. */
+    /**
+     * `keep`: store the result for good, for trained styles. Everything else is fetched by the app at once, so Fal
+     * deletes the file after a day and keeps no history of the request. By default it keeps that for 90 days.
+     */
     async submit(model: string, input: Record<string, unknown>, keep = false): Promise<FalJob> {
       const r = await fetchFn(`https://queue.fal.run/${model}`, {
         method: 'POST',
         headers: {
           ...auth, 'Content-Type': 'application/json',
-          ...(keep ? { 'X-Fal-Object-Lifecycle-Preference': JSON.stringify({ expiration_duration_seconds: null }) } : {}),
+          'X-Fal-Object-Lifecycle-Preference': JSON.stringify({ expiration_duration_seconds: keep ? null : ONE_DAY }),
+          ...(keep ? {} : { 'X-Fal-Store-IO': '0' }),
         },
         body: JSON.stringify(input),
       });

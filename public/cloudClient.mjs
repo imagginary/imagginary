@@ -13,13 +13,17 @@ export class CloudError extends Error {
   }
 }
 
+/** These send nothing that the user made, so they work before the user has confirmed their age. */
+const WITHOUT_AGE = new Set(['activate', 'balance', 'redeem_topup', 'status', 'cancel']);
+
 const RETRYABLE = new Set(['provider_busy', 'network', 'internal', 'license_check']);
 
-export function createCloudClient({ url, anonKey, getLicenseKey, onBalance = () => {}, fetchFn = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export function createCloudClient({ url, anonKey, getLicenseKey, isAdult = () => true, onBalance = () => {}, fetchFn = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   /** One request to the backend. Throws CloudError with a message that can be shown as is. */
   async function call(action, body = {}, { timeoutMs = 60_000, licenseKey = getLicenseKey() } = {}) {
     if (!url || !anonKey) throw new CloudError('not_configured', 'Cloud features are not set up in this build');
     if (!licenseKey) throw new CloudError('no_license', 'This needs a Pro or Studio license');
+    if (!WITHOUT_AGE.has(action) && !isAdult()) throw new CloudError('age', 'The cloud is only for people who are 18 or older. If you are, restart the app and confirm it.');
     let res;
     let data;
     try {
