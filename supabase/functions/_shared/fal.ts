@@ -28,7 +28,7 @@ function describe(body: string): string {
     const j = JSON.parse(body);
     if (Array.isArray(j.detail) && j.detail.some((x: any) => x?.type === 'content_policy_violation')) return CONTENT_RULES;
     const d = Array.isArray(j.detail) ? j.detail.map((x: any) => x?.msg).filter(Boolean).join('; ') : j.detail ?? j.error ?? j.message;
-    if (d) return String(d).slice(0, 300);
+    return d ? String(d).slice(0, 300) : 'no details'; // not the reply itself: it can repeat what the customer wrote
   } catch { /* not JSON */ }
   return body.slice(0, 200) || 'no details';
 }

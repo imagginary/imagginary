@@ -15,6 +15,7 @@ import LocalSetupBar from './components/LocalSetupBar';
 import AgeDialog from './components/AgeDialog';
 import LocalQuestionDialog from './components/LocalQuestionDialog';
 import ContentRulesModal from './components/ContentRulesModal';
+import PrivacyModal from './components/PrivacyModal';
 import UpdateBar from './components/UpdateBar';
 import { useLocalSetup } from './hooks/useLocalSetup';
 import { localDrawing } from './services/localDrawing';
@@ -161,6 +162,7 @@ export default function App() {
   const [showActivateLicense, setShowActivateLicense] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showRules, setShowRules] = useState(false);
+  const [showPrivacy, setShowPrivacy] = useState(false);
   // Drawing on this computer. `modelMissing` is null until the engine was asked.
   const [modelMissing, setModelMissing] = useState<boolean | null>(null);
   const [localBarHidden, setLocalBarHidden] = useState(false);
@@ -1735,6 +1737,7 @@ export default function App() {
           drawing={drawing}
           setup={setup}
           onOpenRules={() => setShowRules(true)}
+          onOpenPrivacy={() => setShowPrivacy(true)}
           onClose={() => setShowSettings(false)}
         />
       )}
@@ -1747,6 +1750,7 @@ export default function App() {
             setLicense(licenseService.getLicense());
             telemetryService.track('license_activated', { tier: licenseService.getTier() });
           }}
+          onOpenPrivacy={() => setShowPrivacy(true)}
           onClose={() => setShowActivateLicense(false)}
         />
       )}
@@ -1754,6 +1758,7 @@ export default function App() {
       {isPro && !showWelcome && <AgeDialog />}
       <LocalQuestionDialog onOpenRules={() => setShowRules(true)} />
       {showRules && <ContentRulesModal onClose={() => setShowRules(false)} />}
+      {showPrivacy && <PrivacyModal onClose={() => setShowPrivacy(false)} />}
 
       {/* First cloud generation toast — auto-dismisses after 4s */}
       {cloudToast && (
