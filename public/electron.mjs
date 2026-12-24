@@ -1464,6 +1464,7 @@ const cloud = createCloudClient({
   url: SUPABASE_URL,
   anonKey: SUPABASE_ANON_KEY,
   getLicenseKey: () => readLicense()?.key ?? null,
+  isAdult: () => !!store.get('adultConfirmedAt'),
   // Chromium's network stack: follows the system proxy and certificate settings.
   fetchFn: (...args) => electronNet.fetch(...args),
   onBalance: (b) => {
@@ -1521,6 +1522,13 @@ registerVoiceHandlers({
 });
 
 ipcMain.handle('get-license', () => readLicense());
+
+// The cloud services allow adults only, so the app asks once.
+ipcMain.handle('is-adult-confirmed', () => !!store.get('adultConfirmedAt'));
+ipcMain.handle('confirm-adult', () => {
+  store.set('adultConfirmedAt', new Date().toISOString());
+  return true;
+});
 
 ipcMain.handle('clear-license', () => {
   try {

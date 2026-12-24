@@ -12,6 +12,7 @@ import VoiceStudio from './components/VoiceStudio';
 import ActivateLicense from './components/ActivateLicense';
 import SettingsModal from './components/SettingsModal';
 import LocalSetupBar from './components/LocalSetupBar';
+import AgeDialog from './components/AgeDialog';
 import LocalQuestionDialog from './components/LocalQuestionDialog';
 import ContentRulesModal from './components/ContentRulesModal';
 import UpdateBar from './components/UpdateBar';
@@ -1750,6 +1751,7 @@ export default function App() {
         />
       )}
 
+      {isPro && !showWelcome && <AgeDialog />}
       <LocalQuestionDialog onOpenRules={() => setShowRules(true)} />
       {showRules && <ContentRulesModal onClose={() => setShowRules(false)} />}
 

@@ -351,7 +351,7 @@ async function askGemini({ feature, models, seconds, body, tooLong }: GeminiRequ
       const r = await deps.fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({ ...body, generationConfig: { ...body.generationConfig, thinkingConfig } }),
+        body: JSON.stringify({ ...body, store: false, generationConfig: { ...body.generationConfig, thinkingConfig } }), // no copy in the logs
         signal: AbortSignal.timeout(seconds * 1000),
       });
       status = r.status;

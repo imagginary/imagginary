@@ -113,13 +113,20 @@ test('a region edit sends the picture and its marked copy, with the words of the
   assert.match(input.prompt, /change only what is inside that area: a black dog on the road\./);
 });
 
-test('trained styles are stored for good, other results are not', async () => {
+test('providers keep nothing longer than needed: only trained styles stay', async () => {
   const b = backend();
-  const kept = () => b.provider.requests.filter((r) => r.headers.has('x-fal-object-lifecycle-preference')).length;
+  const sent = () => b.provider.requests.at(-1);
+  const seconds = (header) => JSON.parse(sent().headers.get(header)).expiration_duration_seconds;
+  await b.call('upload_url', 'STUDIO', { content_type: 'image/png', file_name: 'x.png' });
+  assert.equal(seconds('x-fal-object-lifecycle'), 86_400);
   await b.call('submit', 'STUDIO', { feature: 'panel', params: PARAMS.panel });
-  assert.equal(kept(), 0);
+  assert.deepEqual([seconds('x-fal-object-lifecycle-preference'), sent().headers.get('x-fal-store-io')], [86_400, '0']);
   await b.call('submit', 'STUDIO', { feature: 'lora', params: PARAMS.lora });
-  assert.equal(kept(), 1);
+  assert.deepEqual([seconds('x-fal-object-lifecycle-preference'), sent().headers.get('x-fal-store-io')], [null, null]);
+  for (const kind of ['screenplay', 'shot']) {
+    await b.call('parse', 'STUDIO', { kind, system_prompt: 's', text: 't' });
+    assert.equal(sent().body.store, false);
+  }
 });
 
 test('a failed job gives the credits back exactly once', async () => {

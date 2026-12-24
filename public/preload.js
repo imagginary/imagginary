@@ -74,6 +74,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('local-setup', handler);
     return () => ipcRenderer.removeListener('local-setup', handler);
   },
+  // Age: the cloud is for adults only
+  isAdultConfirmed: () => ipcRenderer.invoke('is-adult-confirmed'),
+  confirmAdult: () => ipcRenderer.invoke('confirm-adult'),
   // A new version, fetched in the background
   getReadyUpdate: () => ipcRenderer.invoke('get-ready-update'),
   installUpdate: () => ipcRenderer.invoke('install-update'),
