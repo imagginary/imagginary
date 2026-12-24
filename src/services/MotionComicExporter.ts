@@ -59,6 +59,7 @@ export class MotionComicExporter {
       const payload = {
         panels: eligible.map((p) => ({
           motionClipPath: p.lipSyncPath ?? p.motionClipPath ?? null,
+          clipHasVoice: !!p.lipSyncPath,
           voicePath: p.voicePath ?? null,
           imagePath: p.generatedImagePath ?? null,
           imageData: p.generatedImageData ?? null,

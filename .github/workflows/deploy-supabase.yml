@@ -52,7 +52,6 @@ jobs:
       - name: Set function secrets
         env:
           FAL_API_KEY: ${{ secrets.FAL_API_KEY }}
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CARTESIA_API_KEY: ${{ secrets.CARTESIA_API_KEY }}
           DODO_API_KEY: ${{ secrets.DODO_API_KEY }}
@@ -66,7 +65,7 @@ jobs:
           DODO_POWER_CREDITS_URL: ${{ secrets.DODO_POWER_CREDITS_URL }}
         run: |
           args=()
-          for name in FAL_API_KEY DEEPSEEK_API_KEY GEMINI_API_KEY CARTESIA_API_KEY DODO_API_KEY DODO_WEBHOOK_SECRET \
+          for name in FAL_API_KEY GEMINI_API_KEY CARTESIA_API_KEY DODO_API_KEY DODO_WEBHOOK_SECRET \
             DODO_PRO_CHECKOUT_URL DODO_STUDIO_CHECKOUT_URL DODO_PRO_ANNUAL_CHECKOUT_URL DODO_STUDIO_ANNUAL_CHECKOUT_URL \
             DODO_STARTER_CREDITS_URL DODO_STANDARD_CREDITS_URL DODO_POWER_CREDITS_URL; do
             if [ -n "${!name}" ]; then args+=("$name=${!name}"); else echo "::warning::$name is not set"; fi

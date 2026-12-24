@@ -141,7 +141,7 @@ export function schemaProblems(model, input) {
 }
 
 /**
- * Stand-in for Fal, Dodo, DeepSeek, Gemini, Cartesia and ElevenLabs.
+ * Stand-in for Fal, Dodo, Gemini, Cartesia and ElevenLabs.
  * `media`: files returned as results. `fail[model]`: makes a job end with this error.
  * `stuck`: jobs stay in the queue.
  */
@@ -207,8 +207,7 @@ export function providers({ media = {}, licenses = [], polls = 0 } = {}) {
       if (url.pathname === '/license_keys') return json({ items: licenses });
       return json({ email: 'buyer@example.com' });
     }
-    if (url.host === 'api.deepseek.com') return json({ choices: [{ finish_reason: 'stop', message: { content: p.parse?.(body) ?? '{}' } }] });
-    if (url.host === 'generativelanguage.googleapis.com') return json({ candidates: [{ content: { parts: [{ text: 'thinking', thought: true }, { text: 'The person raises the right arm.' }] } }] });
+    if (url.host === 'generativelanguage.googleapis.com') return json({ candidates: [{ content: { parts: [{ text: 'thinking', thought: true }, { text: body.systemInstruction ? p.parse?.(body) ?? '{}' : 'The person raises the right arm.' }] } }] });
     if (url.host === 'api.cartesia.ai') return url.pathname === '/voices/clone' ? json({ id: 'voice-123' }) : new Response(media['voice.wav'] ?? Buffer.alloc(4000));
     if (url.host === 'api.elevenlabs.io') return url.pathname.endsWith('/add') ? json({ voice_id: 'eleven-1' }) : new Response(media['voice.wav'] ?? Buffer.alloc(4000));
     throw new Error(`Unexpected request to ${url.host}`);
@@ -217,7 +216,7 @@ export function providers({ media = {}, licenses = [], polls = 0 } = {}) {
 }
 
 export const ENV = {
-  FAL_API_KEY: 'fal', DEEPSEEK_API_KEY: 'deepseek', GEMINI_API_KEY: 'gemini', CARTESIA_API_KEY: 'cartesia', DODO_API_KEY: 'dodo',
+  FAL_API_KEY: 'fal', GEMINI_API_KEY: 'gemini', CARTESIA_API_KEY: 'cartesia', DODO_API_KEY: 'dodo',
   DODO_STARTER_CREDITS_URL: 'https://checkout.dodopayments.com/buy/pdt_starter1', DODO_STANDARD_CREDITS_URL: 'https://checkout.dodopayments.com/buy/pdt_standard1',
   DODO_POWER_CREDITS_URL: 'https://checkout.dodopayments.com/buy/pdt_power1',
 };

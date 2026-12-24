@@ -44,7 +44,7 @@ test('names in a script find the right characters', () => {
 });
 
 test('"continuous" and "later" keep the time of the scene before', () => {
-  assert.deepEqual(clockTimes(['dawn', 'CONTINUOUS', 'day', 'later', 'Moments Later', undefined, 'night']), ['dawn', 'dawn', 'day', 'day', 'day', 'day', 'night']);
+  assert.deepEqual(clockTimes(['DAWN', 'CONTINUOUS', 'day', 'later', 'Moments Later', undefined, 'night']), ['dawn', 'dawn', 'day', 'day', 'day', 'day', 'night']);
   assert.deepEqual(clockTimes(['continuous']), ['day']);
 });
 

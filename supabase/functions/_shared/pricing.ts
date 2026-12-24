@@ -110,7 +110,10 @@ export const VOICE_CLONING: boolean = false;
 
 /** Free, included with a plan, but limited per day so one key cannot run up a bill. */
 export const DAILY_LIMITS = {
+  /** Single shots, about $0.0015 each. */
   parse: 400,
+  /** Whole scripts, about $0.02 each and up to $0.12 for the longest. */
+  script: 40,
   describe: 60,
   upload: 600,
   clone: 10,

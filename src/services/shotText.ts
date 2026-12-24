@@ -45,7 +45,7 @@ export function shotText(shot: { description: string; own?: OwnSettings; notes?:
 export function clockTimes(times: (string | undefined)[]): string[] {
   let now = 'day';
   return times.map((time) => {
-    if (time && !/^\W*(continuous|(moments?|minutes?|hours?|much)?\s*later|same( time)?)\W*$/i.test(time)) now = time;
+    if (time && !/^\W*(continuous|(moments?|minutes?|hours?|much)?\s*later|same( time)?)\W*$/i.test(time)) now = time.trim().toLowerCase();
     return now;
   });
 }
