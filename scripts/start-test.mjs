@@ -39,7 +39,7 @@ try { encoders = execFileSync(path.join(resources, 'bin', TOOLS[process.platform
 const missing = ['libx264', 'aac', 'pcm_s16le'].filter((e) => !new RegExp(` ${e} `).test(encoders));
 check('ffmpeg can write the video and sound formats of the exports', missing.length === 0, `missing: ${missing.join(', ')}`);
 const config = JSON.parse(fs.readFileSync(path.join(resources, 'config.json'), 'utf8'));
-const secrets = Object.keys(config).filter((k) => /API_KEY|SERVICE_ROLE|WEBHOOK_SECRET|PASSWORD|TOKEN/.test(k));
+const secrets = Object.keys(config).filter((k) => /API_KEY|ANON_KEY|SERVICE_ROLE|SECRET_KEY|WEBHOOK_SECRET|PASSWORD|TOKEN/.test(k));
 check('no provider or payment key is packed', secrets.length === 0, secrets.join(', '));
 
 // 2. The app itself

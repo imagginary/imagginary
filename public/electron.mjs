@@ -13,7 +13,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import ElectronStore from 'electron-store';
 import { createCloudClient } from './cloudClient.mjs';
 import { registerCloudHandlers } from './cloudHandlers.mjs';
-import { XFADE_SECONDS, comicSound, hasSound } from './comicSound.mjs';
+import { XFADE_SECONDS, comicSound, hasSound, secondsOf } from './comicSound.mjs';
 import { createLocalSetup, fetchMissing, findComfyUIPath, isPortOpen, streamDownload } from './localSetup.mjs';
 import { animaticTrack, filmFrames } from './animatic.mjs';
 import { registerUpdates } from './updates.mjs';
@@ -817,6 +817,7 @@ ipcMain.handle('export-panel-with-voice', async (_event, { imagePath, voicePath,
     if (!fs.existsSync(voicePath)) return { success: false, error: 'Voice file not found' };
     const ffmpeg = resolveFfmpegBin();
     if (!ffmpeg) return { success: false, error: 'ffmpeg not found' };
+    const seconds = await secondsOf(ffmpeg, voicePath);
     await new Promise((resolve, reject) => {
       const ff = spawn(ffmpeg, [
         '-y',
@@ -826,7 +827,8 @@ ipcMain.handle('export-panel-with-voice', async (_event, { imagePath, voicePath,
         '-c:v', 'libx264', '-tune', 'stillimage',
         '-c:a', 'aac', '-b:a', '192k',
         '-pix_fmt', 'yuv420p',
-        '-shortest',
+        // Version 6, which comes with the app, lets the picture stand for seconds after the voice with -shortest alone.
+        ...(seconds ? ['-t', seconds.toFixed(3)] : ['-shortest']),
         outputPath,
       ]);
       ff.stderr.on('data', (d) => process.stderr.write(d));
@@ -1407,8 +1409,7 @@ ipcMain.handle('validate-transfer-video', async (_event, filePath) => {
 
 // ── License / Dodo Payments ───────────────────────────────────────────────────
 
-const SUPABASE_URL      = _cfg('SUPABASE_URL');
-const SUPABASE_ANON_KEY = _cfg('SUPABASE_ANON_KEY');
+const SUPABASE_URL = _cfg('SUPABASE_URL');
 
 function getLicensePath() {
   return path.join(app.getPath('userData'), 'imagginary-license.json');
@@ -1463,7 +1464,6 @@ const store = new ElectronStore();
 
 const cloud = createCloudClient({
   url: SUPABASE_URL,
-  anonKey: SUPABASE_ANON_KEY,
   getLicenseKey: () => readLicense()?.key ?? null,
   isAdult: () => !!store.get('adultConfirmedAt'),
   // Chromium's network stack: follows the system proxy and certificate settings.

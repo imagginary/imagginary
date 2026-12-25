@@ -40,13 +40,22 @@ export function comicSound(panels, ambientPath) {
   return { inputs, filter: filters.join(';'), seconds: start + XFADE_SECONDS };
 }
 
-/** Clips copied from a video have no sound at all, and ffmpeg stops when it is asked for sound that is not there. */
-export function hasSound(ffmpeg, file) {
+/** What ffmpeg says about a file. */
+function describe(ffmpeg, file) {
   return new Promise((resolve) => {
     let said = '';
     const probe = spawn(ffmpeg, ['-hide_banner', '-i', file]);
     probe.stderr.on('data', (d) => { said += d; });
-    probe.on('error', () => resolve(false));
-    probe.on('close', () => resolve(/Stream #.*Audio:/.test(said)));
+    probe.on('error', () => resolve(''));
+    probe.on('close', () => resolve(said));
   });
+}
+
+/** Clips copied from a video have no sound at all, and ffmpeg stops when it is asked for sound that is not there. */
+export const hasSound = async (ffmpeg, file) => /Stream #.*Audio:/.test(await describe(ffmpeg, file));
+
+/** The length of a film or sound, or null when ffmpeg cannot tell. */
+export async function secondsOf(ffmpeg, file) {
+  const [, h, m, s] = (await describe(ffmpeg, file)).match(/Duration: (\d+):(\d+):([\d.]+)/) ?? [];
+  return h === undefined ? null : Number(h) * 3600 + Number(m) * 60 + Number(s);
 }

@@ -190,7 +190,7 @@ The entire application is MIT licensed:
 
 - Cloud backend for Pro and Studio (`supabase/`)
 
-The app holds no provider keys. They live only in the backend. To run your own, apply the files in `supabase/migrations`, set the secrets listed in `.github/workflows/deploy-supabase.yml`, deploy the functions and put your `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`.
+The app holds no provider keys. They live only in the backend. To run your own, apply the files in `supabase/migrations`, set the secrets listed in `.github/workflows/deploy-supabase.yml`, deploy the functions and put your `SUPABASE_URL` in `.env`.
 
 ---
 

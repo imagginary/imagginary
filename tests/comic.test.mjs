@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { animaticTrack, filmFrames } from '../public/animatic.mjs';
-import { comicSound, XFADE_SECONDS } from '../public/comicSound.mjs';
+import { comicSound, secondsOf, XFADE_SECONDS } from '../public/comicSound.mjs';
 
 const still = { duration: 3, voicePath: null, clipSound: null };
 
@@ -56,4 +56,13 @@ test('every panel of the animatic stands as long as it is set to, the last one t
       }
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the length of a voice line is known, so its picture does not stand longer', { skip: !ffmpeg && 'needs ffmpeg' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'voice-'));
+  const voice = join(dir, 'voice.wav');
+  spawnSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'sine=440:duration=3.4', voice]);
+  assert.equal(await secondsOf(ffmpeg, voice), 3.4);
+  assert.equal(await secondsOf(ffmpeg, join(dir, 'none.wav')), null);
+  rmSync(dir, { recursive: true });
 });
