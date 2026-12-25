@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency: # a newer upload makes the older check pointless
+  group: engine-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   install:
     name: Fresh setup (${{ matrix.os }}${{ matrix.card && ', NVIDIA parts' }})

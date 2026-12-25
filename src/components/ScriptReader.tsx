@@ -46,14 +46,15 @@ export default function ScriptReader({
   const [error, setError] = useState<string | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
   const cancelledRef = useRef(false);
+  const cancel = useRef(() => {}); // Escape does the same as the Cancel button
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose?.();
+      if (e.key === 'Escape') cancel.current();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, []);
 
   const isStranger = (name: string) => matchCharacters([name], characters).length === 0;
 
@@ -142,6 +143,8 @@ export default function ScriptReader({
     }
     onClose();
   }
+
+  cancel.current = handleCancel;
 
   function confirmAndClose() {
     cancelledRef.current = true;

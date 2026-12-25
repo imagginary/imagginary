@@ -16,6 +16,7 @@ import { registerCloudHandlers } from './cloudHandlers.mjs';
 import { XFADE_SECONDS, comicSound, hasSound } from './comicSound.mjs';
 import { createLocalSetup, fetchMissing, findComfyUIPath, isPortOpen, streamDownload } from './localSetup.mjs';
 import { registerUpdates } from './updates.mjs';
+import { registerUnsavedWork } from './unsavedWork.mjs';
 import { registerVoiceHandlers } from './voice.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -124,6 +125,7 @@ function createMainWindow() {
     mainWindow.webContents.openDevTools();
   }
 
+  unsavedWork.guard(mainWindow);
   mainWindow.on('closed', () => { mainWindow = null; });
 
   mainWindow.once('ready-to-show', () => {
@@ -304,7 +306,7 @@ app.whenReady().then(async () => {
   createMainWindow();
   startLocalParts();
   const updates = registerUpdates({
-    autoUpdater, ipcMain,
+    autoUpdater, ipcMain, beforeInstall: unsavedWork.release, // the window has saved everything by then
     send: (channel, data) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, data); },
   });
   if (app.isPackaged && !START_TEST) updates.watch();
@@ -567,6 +569,7 @@ ipcMain.handle('download-absolute-reality', async (event) => {
 });
 
 // Project persistence
+const unsavedWork = registerUnsavedWork({ app, ipcMain, file: path.join(app.getPath('userData'), 'unsaved-project.imagginary'), maxSize: MAX_PROJECT_SIZE });
 ipcMain.handle('save-project', async (_event, projectData, filePath) => {
   try {
     assertSafePath(filePath);

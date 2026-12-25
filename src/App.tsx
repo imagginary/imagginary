@@ -65,6 +65,7 @@ import {
   STYLE_VAULT,
 } from './data/StyleVault';
 import { getAspectRatio, safeGetAspectRatio, DEFAULT_ASPECT_RATIO_ID } from './data/AspectRatios';
+import UnsavedDialog from './components/UnsavedDialog';
 import { createEmptyPanel, isUntouchedPanel } from './utils/panels';
 import { earlierPanels } from './services/sameScene';
 
@@ -131,6 +132,7 @@ export default function App() {
   const [exportError, setExportError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [cloudToast, setCloudToast] = useState<string | null>(null);
+  const [removed, setRemoved] = useState<{ projectId: string; text: string; putBack: () => void } | null>(null);
   // Phase 6B — Pose Engine
   const [showPoseEditor, setShowPoseEditor] = useState(false);
   const [isPoseGenerating, setIsPoseGenerating] = useState(false);
@@ -332,12 +334,48 @@ export default function App() {
     if (wasBusy.current && setup.phase === 'ready') { wasBusy.current = false; showToast('Drawing on this computer is ready.'); }
   }, [drawing.ready, setup.phase, setup.download]);
 
+  // ── Work without a file ─────────────────────────────────────────────────────
+  const [askUnsaved, setAskUnsaved] = useState<((answer: 'save' | 'discard' | 'cancel') => void) | null>(null);
+  const restored = useRef(false); // until then the copy of the last session must not be touched
+  const hasWork = !project.panels.every(isUntouchedPanel) || project.characters.length > 0;
+
+  /** Saves to the project's file. Without one, a copy is kept that comes back at the next start. */
+  async function keepWork(): Promise<void> {
+    if (lastSavedPath.current && await saveProjectToPath(lastSavedPath.current, project)) return;
+    if (isSharedSession) return; // the team has it
+    if (hasWork) await window.electronAPI?.keepUnsaved?.(project);
+    else await window.electronAPI?.clearUnsaved?.();
+  }
+  const keepWorkNow = useRef(keepWork);
+  keepWorkNow.current = keepWork;
+  useEffect(() => window.electronAPI?.onKeepWork?.(() => keepWorkNow.current()), []);
+  useEffect(() => {
+    window.electronAPI?.loadUnsaved?.().then((last) => {
+      if (last?.panels?.length) {
+        openProject({ ...last, filePath: null });
+        showToast('Your last project is back. It has no file yet, so save it when you like.', 8000);
+      }
+    }).catch(() => {}).finally(() => { restored.current = true; });
+  }, []);
+
+  /** Before another project takes this one's place. Returns false when it should stay. */
+  async function mayLeaveProject(): Promise<boolean> {
+    if (isSharedSession || !window.electronAPI) return true;
+    if (lastSavedPath.current) return saveProjectToPath(lastSavedPath.current, project);
+    if (!hasWork) return true;
+    const answer = await new Promise<'save' | 'discard' | 'cancel'>((resolve) => setAskUnsaved(() => resolve));
+    setAskUnsaved(null);
+    if (answer === 'cancel' || (answer === 'save' && !await handleSave())) return false;
+    await window.electronAPI.clearUnsaved?.();
+    return true;
+  }
+
   // ── Auto-save ────────────────────────────────────────────────────────────────
   useEffect(() => {
     if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
     autoSaveTimer.current = setTimeout(() => {
-      if (lastSavedPath.current) saveProjectToPath(lastSavedPath.current, project);
-    }, 30000);
+      if (restored.current) void keepWork();
+    }, lastSavedPath.current ? 30_000 : 5_000);
     return () => { if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current); };
   }, [project]);
 
@@ -362,7 +400,27 @@ export default function App() {
     setShotInput('');
   }
 
+  /** Deleting is one click on a small button, so for ten seconds it can be taken back. */
+  function offerUndo(text: string, putBack: () => void) {
+    const offer = { projectId: project.id, text, putBack };
+    setRemoved(offer);
+    setTimeout(() => setRemoved((current) => (current === offer ? null : current)), 10_000);
+  }
+
   function deletePanel(id: string) {
+    const at = project.panels.findIndex((p) => p.id === id);
+    const panel = project.panels[at];
+    if (panel && (panel.shotDescription || panel.generatedImageData)) {
+      offerUndo(`Panel ${at + 1} was deleted.`, () => {
+        setProject((prev) => {
+          if (prev.panels.some((p) => p.id === id)) return prev;
+          const panels = [...prev.panels];
+          panels.splice(at, 0, { ...panel, updatedAt: Date.now() });
+          return { ...prev, panels: panels.map((p, i) => ({ ...p, order: i })), updatedAt: Date.now() };
+        });
+        setActivePanelId(id);
+      });
+    }
     setProject((prev) => {
       const panels = prev.panels.filter((p) => p.id !== id).map((p, i) => ({ ...p, order: i }));
       return { ...prev, panels, updatedAt: Date.now() };
@@ -445,6 +503,19 @@ export default function App() {
   }
 
   function deleteCharacter(id: string) {
+    const character = characterLibraryService.get(id);
+    const usedIn = project.panels.filter((p) => p.characters.includes(id)).map((p) => p.id);
+    if (character) {
+      offerUndo(`${character.name} was deleted.`, () => {
+        characterLibraryService.loadFromProject([...characterLibraryService.getAll().filter((c) => c.id !== id), character]);
+        setProject((prev) => ({
+          ...prev,
+          characters: characterLibraryService.getAll(),
+          panels: prev.panels.map((p) => (usedIn.includes(p.id) ? { ...p, characters: [...new Set([...p.characters, id])] } : p)),
+          updatedAt: Date.now(),
+        }));
+      });
+    }
     characterLibraryService.delete(id);
     setProject((prev) => ({
       ...prev,
@@ -704,6 +775,7 @@ export default function App() {
       return false;
     }
     lastSavedPath.current = filePath;
+    void window.electronAPI.clearUnsaved?.();
     return true;
   }
 
@@ -730,9 +802,11 @@ export default function App() {
     }
   }
 
-  /** Nothing may be lost when the app restarts for an update. An empty new project needs no file. */
+  /** Nothing may be lost when the app restarts for an update. */
   async function saveForRestart(): Promise<boolean> {
-    return (!lastSavedPath.current && project.panels.every(isUntouchedPanel)) || handleSave();
+    if (lastSavedPath.current) return saveProjectToPath(lastSavedPath.current, project);
+    if (!hasWork || isSharedSession) return true;
+    return !!(await window.electronAPI?.keepUnsaved?.(project))?.success || handleSave();
   }
 
   async function handleLoad() {
@@ -743,6 +817,7 @@ export default function App() {
       properties: ['openFile'],
     });
     if (result.canceled || !result.filePaths?.[0]) return;
+    if (!await mayLeaveProject()) return;
     if (isSharedSession) await handleLeaveSharedSession(); // the team keeps its project
 
     const loadResult = await window.electronAPI.loadProject(result.filePaths[0]);
@@ -752,7 +827,11 @@ export default function App() {
     }
 
     // The file may have been moved or copied since it was saved: keep using the one just opened.
-    const loaded: Project = { ...loadResult.data, filePath: result.filePaths[0] };
+    openProject({ ...loadResult.data, filePath: result.filePaths[0] });
+  }
+
+  /** Shows a project, brought up to date if it comes from an older version. */
+  function openProject(loaded: Project) {
     setLoadError(null);
     // Migrate pre-Phase-8 StyleProfile (missing id/negativePrompt/tier)
     const migratedStyle = migrateStyleProfile(loaded.style);
@@ -785,7 +864,8 @@ export default function App() {
     }
   }
 
-  function handleNewProject() {
+  async function handleNewProject() {
+    if (!await mayLeaveProject()) return;
     if (isSharedSession) void handleLeaveSharedSession(); // the team keeps its project
     const proj = createEmptyProject('Untitled Project');
     const firstPanel = createEmptyPanel(0);
@@ -840,6 +920,7 @@ export default function App() {
     setInvite(null);
     setSessionUsers([]);
     const load = projectId !== projectRef.current.id;
+    if (load && !await mayLeaveProject()) return;
     const joined = await sharedStudioService.joinProject(projectId, {
       onEvent: (event) => handleSharedStudioEventRef.current(event),
       getProject: () => projectRef.current,
@@ -1404,7 +1485,7 @@ export default function App() {
       <TitleBar
         projectTitle={project.title}
         serviceStatus={shownStatus}
-        onNewProject={handleNewProject}
+        onNewProject={() => { void handleNewProject(); }}
         onRenameProject={(title) => setProject((prev) => ({ ...prev, title, updatedAt: Date.now() }))}
         onSaveProject={() => { void handleSave(); }}
         onLoadProject={handleLoad}
@@ -1774,9 +1855,17 @@ export default function App() {
       )}
 
       {isPro && !showWelcome && <AgeDialog />}
+      {askUnsaved && <UnsavedDialog onAnswer={askUnsaved} />}
       <LocalQuestionDialog onOpenRules={() => setShowRules(true)} />
       {showRules && <ContentRulesModal onClose={() => setShowRules(false)} />}
       {showPrivacy && <PrivacyModal onClose={() => setShowPrivacy(false)} />}
+
+      {removed?.projectId === project.id && (
+        <div className="fixed bottom-16 right-4 flex items-center gap-3 bg-gray-900/95 border border-gray-700 text-gray-200 text-xs px-4 py-2 rounded-lg z-50">
+          {removed.text}
+          <button onClick={() => { removed.putBack(); setRemoved(null); }} className="font-semibold text-imagginary-400 hover:text-imagginary-300">Undo</button>
+        </div>
+      )}
 
       {/* First cloud generation toast — auto-dismisses after 4s */}
       {cloudToast && (

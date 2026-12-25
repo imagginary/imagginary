@@ -59,6 +59,11 @@ export interface ElectronAPI {
   // Projects
   saveProject: (data: Project, filePath: string) => Result;
   loadProject: (filePath: string) => Result<{ data: Project }>;
+  /** One copy of a project that has no file yet. It comes back at the next start. */
+  keepUnsaved: (data: Project) => Result;
+  loadUnsaved: () => Promise<Project | null>;
+  clearUnsaved: () => Result;
+  onKeepWork: (keep: () => Promise<void>) => Unsubscribe;
   showSaveDialog: (opts: object) => Promise<{ canceled: boolean; filePath?: string }>;
   showOpenDialog: (opts: object) => Promise<{ canceled: boolean; filePaths: string[] }>;
   showExportDialog: (opts: object) => Promise<{ canceled: boolean; filePath?: string }>;
