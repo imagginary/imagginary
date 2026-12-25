@@ -15,6 +15,7 @@ import { createCloudClient } from './cloudClient.mjs';
 import { registerCloudHandlers } from './cloudHandlers.mjs';
 import { XFADE_SECONDS, comicSound, hasSound } from './comicSound.mjs';
 import { createLocalSetup, fetchMissing, findComfyUIPath, isPortOpen, streamDownload } from './localSetup.mjs';
+import { animaticTrack, filmFrames } from './animatic.mjs';
 import { registerUpdates } from './updates.mjs';
 import { registerUnsavedWork } from './unsavedWork.mjs';
 import { registerVoiceHandlers } from './voice.mjs';
@@ -886,16 +887,10 @@ ipcMain.handle('export-animatic', async (event, panelList, outputPath) => {
       return { success: false, error: 'No generated panel images found' };
     }
 
-    // Build concat demuxer file — duplicate last entry to avoid ffmpeg trimming it
-    const lines = [];
-    for (const { imagePath, duration } of resolved) {
-      lines.push(`file '${imagePath.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`);
-      lines.push(`duration ${duration}`);
-    }
-    const last = resolved[resolved.length - 1];
-    lines.push(`file '${last.imagePath.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`);
-    lines.push(`duration ${last.duration}`);
-    fs.writeFileSync(concatFile, lines.join('\n'), 'utf8');
+    const frames = await filmFrames(ffmpegBin, resolved, app.getPath('temp'));
+    tempFiles.push(...frames.map((f) => f.imagePath));
+    const { list, filter, seconds: totalDuration } = animaticTrack(frames);
+    fs.writeFileSync(concatFile, list, 'utf8');
 
     // Pick encoder — prefer VideoToolbox on Apple Silicon for speed
     const encoder = await new Promise((resolve) => {
@@ -911,12 +906,12 @@ ipcMain.handle('export-animatic', async (event, panelList, outputPath) => {
     });
 
     const pixFmtArgs = encoder === 'h264_videotoolbox' ? [] : ['-pix_fmt', 'yuv420p'];
-    const totalDuration = resolved.reduce((s, p) => s + p.duration, 0);
 
     // Collect per-panel voice tracks with their timeline offsets
     const voiceTracks = [];
     let cumulativeMs = 0;
     for (const panel of panelList) {
+      if (!panel.imageData && !(panel.imagePath && fs.existsSync(panel.imagePath))) continue; // not in the film
       if (panel.voicePath && fs.existsSync(panel.voicePath)) {
         voiceTracks.push({ path: panel.voicePath, delayMs: Math.round(cumulativeMs) });
       }
@@ -939,7 +934,7 @@ ipcMain.handle('export-animatic', async (event, panelList, outputPath) => {
     const ffmpegArgs = [
       '-y', '-f', 'concat', '-safe', '0', '-i', concatFile,
       ...voiceInputArgs,
-      '-vf', 'scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2',
+      '-vf', filter,
       '-c:v', encoder, ...pixFmtArgs,
       ...audioArgs,
       '-movflags', '+faststart', outputPath,

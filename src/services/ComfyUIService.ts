@@ -470,10 +470,11 @@ export class ComfyUIService {
     }).join('; ');
     const styleWords = style?.promptSuffix ?? getStyleSuffix(prompt);
     const text = shotText({ ...shot, characters: describe(withReferences && !twoSteps ? 1 : 0), style: styleWords });
+    const inStyle = async (image: string) => (wantsGrey(styleWords) ? toGrey(image) : image);
     const finished = (image: string) => {
       telemetryService.track('panel_generated_cloud', { characters: references.length > 0 });
       onProgress?.(100, 'Done');
-      return wantsGrey(styleWords) ? toGrey(image) : image;
+      return inStyle(image);
     };
 
     if (best) {
@@ -505,7 +506,7 @@ export class ComfyUIService {
         }
       }
       return finished(image);
-    }, () => this.generateImageLocal(prompt, aspectRatio, onProgress, characterIds, style, shotAngle), onProgress);
+    }, async () => inStyle(await this.generateImageLocal(prompt, aspectRatio, onProgress, characterIds, style, shotAngle)), onProgress);
   }
 
   private async generateImageLocal(
