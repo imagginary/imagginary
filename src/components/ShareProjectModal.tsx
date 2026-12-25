@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, Copy, Check } from 'lucide-react';
 import { settingsService } from '../services/SettingsService';
+import { useEscape } from '../hooks/useEscape';
 
 interface Props {
   projectId: string;
@@ -8,6 +9,7 @@ interface Props {
 }
 
 export default function ShareProjectModal({ projectId, onClose }: Props) {
+  useEscape(onClose);
   const [copied, setCopied] = useState(false);
   const supabaseUrl = settingsService.get().supabaseUrl || '';
   const inviteLink = `imagginary://join?project=${encodeURIComponent(projectId)}&supabase=${encodeURIComponent(supabaseUrl)}`;

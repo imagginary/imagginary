@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import { settingsService } from '../services/SettingsService';
+import { useEscape } from '../hooks/useEscape';
 
 interface Props {
   /** Opened from a teammate's invite: the address of their Supabase project. */
@@ -10,6 +11,7 @@ interface Props {
 }
 
 export default function SharedStudioOnboarding({ inviteUrl, onClose, onConfigured }: Props) {
+  useEscape(onClose);
   const [url, setUrl] = useState(inviteUrl || settingsService.getKey('supabaseUrl'));
   const [anonKey, setAnonKey] = useState(inviteUrl && inviteUrl !== settingsService.getKey('supabaseUrl') ? '' : settingsService.getKey('supabaseAnonKey'));
   const [saved, setSaved] = useState(false);

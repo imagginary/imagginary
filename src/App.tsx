@@ -574,6 +574,9 @@ export default function App() {
       };
       if (stops.current !== run) return;
 
+      // As it is now: a style chosen a moment ago, in the start window, is not in `project` yet.
+      const { style, aspectRatioId } = projectRef.current;
+
       // additionalDetails carries the full raw prompt, so details are never lost even if parsing
       // is imperfect. The user's own edit of it is kept, also in projects from older versions.
       if (!own.additionalDetails && (needsReparse || panel?.ownSettings)) {
@@ -602,10 +605,10 @@ export default function App() {
       // and the current user isn't Studio (e.g. they received a shared project), it falls
       // back to the standard 16:9 ratio so the restricted resolution is never sent to ComfyUI.
       const requestedAspectRatio = getAspectRatio(
-        panel?.aspectRatioId || project.aspectRatioId || DEFAULT_ASPECT_RATIO_ID
+        panel?.aspectRatioId || aspectRatioId || DEFAULT_ASPECT_RATIO_ID
       );
       const effectiveAspectRatio = safeGetAspectRatio(
-        panel?.aspectRatioId || project.aspectRatioId || DEFAULT_ASPECT_RATIO_ID,
+        panel?.aspectRatioId || aspectRatioId || DEFAULT_ASPECT_RATIO_ID,
         licenseService.isStudio()
       );
       if (effectiveAspectRatio.id !== requestedAspectRatio.id) {
@@ -629,9 +632,9 @@ export default function App() {
         effectiveAspectRatio,
         (prog, msg) => { if (stops.current === run) setProgress({ panelId, status: 'generating', progress: 15 + (prog * 0.85), message: msg }); },
         characterIds,
-        project.style,
+        style,
         structuredPrompt.angle,
-        panel ? earlierPanels(panel, panels, project.style.id) : [],
+        panel ? earlierPanels(panel, panels, style.id) : [],
         best
       );
 
@@ -653,13 +656,13 @@ export default function App() {
         updatePanel(panelId, {
           generatedImageData: imageData,
           generatedImagePath: savedPath,
-          styleProfileId: project.style.id,
+          styleProfileId: style.id,
           revisions: [...currentRevisions, newRevision].slice(-20),
         });
       } else {
-        updatePanel(panelId, { generatedImageData: imageData, generatedImagePath: savedPath, styleProfileId: project.style.id });
+        updatePanel(panelId, { generatedImageData: imageData, generatedImagePath: savedPath, styleProfileId: style.id });
       }
-      telemetryService.track('panel_generated', { style: project.style.id, hasCharacters: characterIds.length > 0 });
+      telemetryService.track('panel_generated', { style: style.id, hasCharacters: characterIds.length > 0 });
       setProgress({ panelId, status: 'complete', progress: 100, message: 'Complete' });
       scheduleProgressClear();
       return imageData;
@@ -712,7 +715,9 @@ export default function App() {
     }
   }
 
-  function handleWelcomeComplete({ title, style, firstShot }: WelcomeCompleteParams) {
+  async function handleWelcomeComplete({ title, style, firstShot }: WelcomeCompleteParams) {
+    // Opened again with the help button, it starts a new project and leaves the open one alone.
+    if ((hasWork || lastSavedPath.current) && !await handleNewProject()) return;
     // Apply project title and style from onboarding
     setProject((prev) => ({ ...prev, title, style, updatedAt: Date.now() }));
     setShotInput(firstShot);
@@ -796,7 +801,9 @@ export default function App() {
       }
       const updated = { ...project, filePath, updatedAt: Date.now() };
       setProject(updated);
-      return await saveProjectToPath(filePath, updated);
+      const saved = await saveProjectToPath(filePath, updated);
+      if (saved) showToast('Saved.', 2000);
+      return saved;
     } finally {
       setIsSaving(false);
     }
@@ -864,8 +871,8 @@ export default function App() {
     }
   }
 
-  async function handleNewProject() {
-    if (!await mayLeaveProject()) return;
+  async function handleNewProject(): Promise<boolean> {
+    if (!await mayLeaveProject()) return false;
     if (isSharedSession) void handleLeaveSharedSession(); // the team keeps its project
     const proj = createEmptyProject('Untitled Project');
     const firstPanel = createEmptyPanel(0);
@@ -876,6 +883,7 @@ export default function App() {
     setCharProgress(null);
     lastSavedPath.current = null;
     characterLibraryService.loadFromProject([]);
+    return true;
   }
 
   // ── Phase 13 — Shared Studio ──────────────────────────────────────────────────
@@ -920,7 +928,6 @@ export default function App() {
     setInvite(null);
     setSessionUsers([]);
     const load = projectId !== projectRef.current.id;
-    if (load && !await mayLeaveProject()) return;
     const joined = await sharedStudioService.joinProject(projectId, {
       onEvent: (event) => handleSharedStudioEventRef.current(event),
       getProject: () => projectRef.current,
@@ -1475,7 +1482,7 @@ export default function App() {
             setServiceStatus({ comfyui: 'checking', ollama: 'checking' });
             checkServicesRef.current?.();
           }}
-          onComplete={handleWelcomeComplete}
+          onComplete={(params) => { void handleWelcomeComplete(params); }}
           isPro={isPro}
           onActivateLicense={() => setShowActivateLicense(true)}
           isDismissible={welcomeDismissible}
@@ -1560,7 +1567,7 @@ export default function App() {
         <OpenInvite
           title={project.title}
           onSave={async () => { if (await handleSave()) void joinShared(invite.projectId); }}
-          onDiscard={() => { void joinShared(invite.projectId); }}
+          onDiscard={() => { void window.electronAPI?.clearUnsaved?.(); void joinShared(invite.projectId); }}
           onClose={() => setInvite(null)}
         />
       )}

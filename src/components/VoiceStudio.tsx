@@ -16,6 +16,7 @@ import { lipSyncService, audioSeconds, fileUrl } from '../services/LipSyncServic
 import { licenseService, creditCost } from '../services/LicenseService';
 import { VOICE_CLONING } from '../../supabase/functions/_shared/pricing';
 import { isCanceled } from '../services/CloudService';
+import { useEscape } from '../hooks/useEscape';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -193,6 +194,7 @@ export default function VoiceStudio({
   onVoiceGenerationStart,
   onVoiceGenerationEnd,
 }: VoiceStudioProps) {
+  useEscape(onClose);
   const [engine, setEngine] = useState<VoiceEngineStatus | null>(null);
   const [isInstalling, setIsInstalling] = useState(false);
   const [installMessage, setInstallMessage] = useState('');

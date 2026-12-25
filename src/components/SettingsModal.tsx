@@ -8,6 +8,7 @@ import LocalSetupBar from './LocalSetupBar';
 import { AppSettings } from '../types';
 import CreditUsageBar from './CreditUsageBar';
 import { VOICE_CLONING } from '../../supabase/functions/_shared/pricing';
+import { useEscape } from '../hooks/useEscape';
 
 interface Props {
   isPro: boolean;
@@ -100,6 +101,7 @@ function KeyInput({
 }
 
 export default function SettingsModal({ isPro, isStudio = false, drawing, setup, onOpenRules, onOpenPrivacy, onClose }: Props) {
+  useEscape(onClose);
   const settings = settingsService.get();
   const [availableCheckpoints, setAvailableCheckpoints] = useState<string[]>([]);
   const [activeCheckpoint, setActiveCheckpoint] = useState(settings.activeCheckpoint ?? '');

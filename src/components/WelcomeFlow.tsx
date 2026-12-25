@@ -5,6 +5,7 @@ import type { LocalDrawing } from '../services/localDrawing';
 import type { LocalSetupState } from '../types/electron';
 import LocalSetupBar from './LocalSetupBar';
 import { telemetryService } from '../services/TelemetryService';
+import { useEscape } from '../hooks/useEscape';
 import {
   STYLE_CINEMATIC_FILM,
   STYLE_ANIMATION_KEYFRAME,
@@ -55,6 +56,7 @@ interface Props {
 }
 
 export default function WelcomeFlow({ drawing, setup, onRefreshServices, onComplete, isDismissible = false, onDismiss, isPro = false, onActivateLicense }: Props) {
+  useEscape(() => { if (isDismissible) onDismiss?.(); });
   const [step, setStep] = useState(1);
   const [projectType, setProjectType] = useState<ProjectType | null>(null);
   const [projectTitle, setProjectTitle] = useState('Untitled Project');

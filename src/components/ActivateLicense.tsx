@@ -6,6 +6,7 @@ import type { TopupPack } from '../services/LicenseService';
 import { TOPUPS, VOICE_CLONING } from '../../supabase/functions/_shared/pricing';
 import { useCredits } from '../hooks/useCredits';
 import CreditUsageBar from './CreditUsageBar';
+import { useEscape } from '../hooks/useEscape';
 
 interface ActivateLicenseProps {
   currentLicense: License | null;
@@ -382,6 +383,7 @@ function ActivatedView({ license, onLicenseChange, onClose }: {
 }
 
 export default function ActivateLicense({ currentLicense, onLicenseChange, onClose, onOpenPrivacy }: ActivateLicenseProps) {
+  useEscape(onClose);
   const isActivated = currentLicense !== null;
 
   return (

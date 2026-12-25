@@ -26,6 +26,7 @@ import { isCanceled } from '../services/CloudService';
 import MotionEnginePicker, { motionEngineNote, useMotionEngine } from './MotionEnginePicker';
 import { renderPoseToDataURL, expandSequence } from '../services/PoseEngineService';
 import { ProFeatureGate } from './ProFeatureGate';
+import { useEscape } from '../hooks/useEscape';
 
 // ── Category list ─────────────────────────────────────────────────────────────
 
@@ -195,6 +196,7 @@ export default function MotionLibrary({
   onClose,
   onUpgrade,
 }: MotionLibraryProps) {
+  useEscape(onClose);
   const [clips, setClips] = useState<MotionClip[]>([]);
   const [filtered, setFiltered] = useState<MotionClip[]>([]);
   const [searchInput, setSearchInput] = useState('');

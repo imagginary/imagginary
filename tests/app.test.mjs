@@ -14,7 +14,7 @@ const names = (text, re) => [...new Set([...text.matchAll(re)].map((m) => m[1]))
 
 test('the window, the bridge and the main process offer the same functions', () => {
   const preload = read('public/preload.js');
-  const main = ['electron', 'cloudHandlers', 'updates', 'voice'].map((f) => read(`public/${f}.mjs`)).join('\n');
+  const main = ['electron', 'cloudHandlers', 'unsavedWork', 'updates', 'voice'].map((f) => read(`public/${f}.mjs`)).join('\n');
   const typed = names(read('src/types/electron.ts').split('interface ElectronAPI')[1], /^ {2}(\w+): /gm);
   assert.ok(typed.length > 60);
   assert.deepEqual(names(preload, /^ {2}(\w+): /gm), typed);

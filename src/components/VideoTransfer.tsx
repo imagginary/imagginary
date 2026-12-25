@@ -9,6 +9,7 @@ import { CloudFeatureError, isCanceled } from '../services/CloudService';
 import { FEATURES } from '../../supabase/functions/_shared/pricing';
 import MotionEnginePicker, { motionEngineNote, useMotionEngine } from './MotionEnginePicker';
 import { ProFeatureGate } from './ProFeatureGate';
+import { useEscape } from '../hooks/useEscape';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -31,6 +32,7 @@ export default function VideoTransfer({
   onUpgrade,
   onOpenSettings,
 }: VideoTransferProps) {
+  useEscape(onClose);
   const [dragOver, setDragOver] = useState(false);
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
