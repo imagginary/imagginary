@@ -36,7 +36,7 @@ Paste a screenplay excerpt. Imagginary reads every scene, generates panels autom
 Lock a visual aesthetic across your entire project. Film Noir. Graphic Novel. Animation Keyframe. Every panel belongs to the same film.
 
 **Animatic Export**
-Panels assembled into a playable MP4 with timing. Pitch it before you have cast anyone.
+Panels assembled into a playable MP4 with timing, or a motion comic with camera moves and background sound. Pitch it before you have cast anyone.
 
 **Local by default**
 The free app runs via Ollama and ComfyUI on your hardware. Your screenplay, your characters, your vision — none of it passes through a server.
@@ -45,7 +45,7 @@ The free app runs via Ollama and ComfyUI on your hardware. Your screenplay, your
 
 Pro and Studio draw in the cloud, so they need no local models and no graphics card. Shots, scripts and pictures are then sent to our server and the AI providers behind it.
 
-- **Pro** — 1,400 credits a month: region edits, poses, motion clips, video transfer, voices with lip sync, PDF, FCPXML and motion comic export
+- **Pro** — 1,400 credits a month: region edits, poses, motion clips, video transfer, voices with lip sync, PDF and FCPXML export
 - **Studio** — 6,000 credits a month: everything in Pro, plus your own trained styles, broadcast resolution and shared projects
 
 A panel costs 1 credit, one in best quality 4 and a motion clip 23. Unused credits roll over for up to 2 months, and credits come back when a job fails. All prices are in [`pricing.ts`](supabase/functions/_shared/pricing.ts).
@@ -64,17 +64,17 @@ A panel costs 1 credit, one in best quality 4 and a motion clip 23. Unused credi
 
 For drawing on your own machine (Pro and Studio need none of this):
 
-- Mac with Apple Silicon
-- macOS 13 or later
+- Mac with Apple Silicon (M1 or newer, macOS 13 or later), 64-bit Windows or 64-bit Linux
 - 16GB RAM minimum, 32GB recommended
-- 10GB free disk space
-- Python 3 ([python.org](https://www.python.org/downloads/)), on Mac and Linux
+- 10GB free disk space, 20GB on Windows with an NVIDIA card
+- On Windows, an NVIDIA card makes drawing much faster. Without one, a panel takes minutes
+- Python 3 ([python.org](https://www.python.org/downloads/)), on Mac and Linux. Windows gets it from the app
 
 ### Install
 
-1. Download the `.dmg` file
-2. Drag Imagginary to your Applications folder
-3. Open Imagginary
+- **Mac:** open the `.dmg` file, drag Imagginary to your Applications folder, then open it there
+- **Windows:** open `Imagginary-Setup.exe`. It installs by itself. If Windows says "Windows protected your PC", press More info, then Run anyway: the installer is not registered with Microsoft yet
+- **Linux:** allow the `.AppImage` file to run as a program, then open it
 
 The app opens at once. With a Pro or Studio key you can draw right away, and nothing else is downloaded.
 
@@ -240,7 +240,7 @@ Open an issue describing the creator outcome you want, not the technical impleme
 
 ## Community
 
-- **Discord** - join the community, share panels, get help
+- **Help** - write to support@imagginary.com or open an [issue](https://github.com/imagginary/imagginary/issues)
 - **Twitter/X** - follow [@imagginaryapp](https://twitter.com/imagginaryapp) for updates
 - **imagginary.com** — website and documentation
 
