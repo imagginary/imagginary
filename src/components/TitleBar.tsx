@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { Save, FolderOpen, Plus, Video, Loader2, HelpCircle, Settings, ScrollText, FileText, FileCode, Lock, X, Clapperboard, Star, Zap, Users, Link } from 'lucide-react';
 import { ServiceStatus } from '../types';
 import type { Tier } from '../utils/tierColors';
+import { useCredits } from '../hooks/useCredits';
 
 // macOS draws its three window buttons over the left end of this bar.
 const LEFT_SPACE = window.electronAPI?.platform === 'darwin' ? 88 : undefined;
@@ -117,6 +118,8 @@ export default function TitleBar({
   onCopyInviteLink,
   sharedStudioConfigured = false,
 }: TitleBarProps) {
+  const { subscriptionCredits, topUpCredits } = useCredits();
+  const credits = <span className="whitespace-nowrap">{(subscriptionCredits + topUpCredits).toLocaleString('en-US')}<span className="hidden min-[1250px]:inline"> credits</span></span>;
   const [showUpgrade, setShowUpgrade] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
@@ -302,18 +305,18 @@ export default function TitleBar({
               onClick={onActivateLicense}
               className="flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold tracking-widest uppercase transition-colors"
               style={{ color: tierAccent }}
-              title="Studio — manage license"
+              title="Your credits — click to buy more or manage the license"
             >
-              <Star className="w-3 h-3" /> Studio
+              <Star className="w-3 h-3" /> {credits}
             </button>
           ) : isPro ? (
             <button
               onClick={onActivateLicense}
               className="flex items-center gap-1 px-2 py-1 rounded text-[10px] font-bold tracking-widest uppercase transition-colors"
               style={{ color: tierAccent }}
-              title="Pro active — click to manage or upgrade to Studio"
+              title="Your credits — click to buy more, manage the license or upgrade to Studio"
             >
-              <Zap className="w-3 h-3" /> Pro
+              <Zap className="w-3 h-3" /> {credits}
             </button>
           ) : (
             <button

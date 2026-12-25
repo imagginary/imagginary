@@ -295,15 +295,31 @@ export function createLocalSetup({
   const sizeOf = (file) => { try { return fs.statSync(file).size; } catch { return 0; } };
 
   /** Runs a program to its end. Its output goes to the log. */
-  function run(command, args, { cwd, signal, onLine = () => {} } = {}) {
+  function run(command, args, { cwd, signal, more, onLine = () => {} } = {}) {
     return new Promise((resolve, reject) => {
-      const p = spawn(command, args, { cwd, env, signal, stdio: ['ignore', 'pipe', 'pipe'] });
+      const p = spawn(command, args, { cwd, env: more ? { ...env, ...more } : env, signal, stdio: ['ignore', 'pipe', 'pipe'] });
       for (const s of [p.stdout, p.stderr]) {
         s.on('data', (d) => { for (const line of d.toString().split('\n')) if (line.trim()) { log(`[setup] ${line.trimEnd()}`); onLine(line.trim()); } });
       }
       p.on('error', reject);
       p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`${path.basename(command)} ended with ${code}`))));
     });
+  }
+
+  /**
+   * Unpacks a zip on Windows. Not with Expand-Archive: next to a newer PowerShell it loads that
+   * one's module and fails. The paths go through the environment, so any name is fine in them.
+   */
+  async function unzip(zip, into, signal) {
+    const system = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+    const script = "$ErrorActionPreference = 'Stop'; [void][Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem'); [IO.Compression.ZipFile]::ExtractToDirectory($env:ZIP_FILE, $env:ZIP_INTO)";
+    try {
+      await run(path.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', script], { signal, more: { ZIP_FILE: zip, ZIP_INTO: into } });
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      log(`[setup] unpacking with tar instead: ${err.message}`); // its zip support differs between versions
+      await run(path.join(system, 'tar.exe'), ['-xf', zip, '-C', into], { signal });
+    }
   }
 
   const works = (command) => new Promise((resolve) => execFile(command, ['--version'], { timeout: 8000, env }, (err) => resolve(!err)));
@@ -416,7 +432,7 @@ export function createLocalSetup({
     const zip = path.join(temp, 'python-embed.zip');
     await streamDownload('https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip', zip, undefined, { signal, stallMs: wait.stall });
     fs.mkdirSync(dir, { recursive: true });
-    await run('tar', ['-xf', zip, '-C', dir], { signal });
+    await unzip(zip, dir, signal);
     fs.rmSync(zip, { force: true });
     // The embeddable package cannot import installed packages until this line is switched on.
     for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('._pth'))) {
@@ -439,8 +455,7 @@ export function createLocalSetup({
     const unpacked = path.join(home, `ComfyUI-${ENGINE_VERSION}`);
     await persist('the engine', signal, () => streamDownload(engineUrl, archive, (n) => say(`Downloading the drawing engine: ${megabytes(n)} MB`), { signal, stallMs: wait.stall }), () => sizeOf(`${archive}.download`));
     fs.rmSync(unpacked, { recursive: true, force: true });
-    // PowerShell on Windows: zip support in its tar is unreliable across versions.
-    if (WIN) await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${archive}' -DestinationPath '${home}' -Force`], { signal });
+    if (WIN) await unzip(archive, home, signal);
     else await run('tar', ['-xzf', archive, '-C', home], { signal });
     fs.rmSync(archive, { force: true });
     fs.writeFileSync(path.join(unpacked, UNFINISHED), 'Imagginary is still installing this folder.\n');

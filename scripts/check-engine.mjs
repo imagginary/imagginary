@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createLocalSetup } from '../public/localSetup.mjs';
+import { speakWithSystem } from '../public/voice.mjs';
 
 /** The parts of the engine that src/services/ComfyUIService.ts draws with. */
 const NODES = [
@@ -76,6 +77,12 @@ try {
   if (!nodes) problem = 'the engine does not run';
   else if (missing.length) problem = `the engine lacks ${missing.join(', ')}`;
   else problem = await draw();
+  if (!problem && process.platform === 'win32') { // its built-in voice also depends on parts of the system
+    const outWav = path.join(home, 'voice.wav');
+    const failed = await speakWithSystem({ text: 'Hello, this is a test.', edgeVoice: 'en-US-GuyNeural', gender: 'male', outWav });
+    problem = failed && `the built-in voice failed: ${failed}`;
+    if (!failed) console.log(`The built-in voice made ${Math.round(fs.statSync(outWav).size / 1024)} KB`);
+  }
 } finally {
   if (!process.env.STAY) setup.quit();
 }

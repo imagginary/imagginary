@@ -10,31 +10,24 @@ interface Props {
   showCosts?: boolean;
 }
 
-/** What is left of the monthly credits, plus top-ups. */
+/** How many credits are left, plan and top-ups together. */
 export default function CreditUsageBar({ showCosts = false }: Props) {
   const { subscriptionCredits, topUpCredits, tier } = useCredits();
   if (tier === 'community') return null;
 
   const monthly = licenseService.getMonthlyCredits();
-  // Rolled-over credits can make the balance larger than one month's worth.
-  const total = Math.max(monthly, subscriptionCredits) + topUpCredits;
-  const width = (credits: number) => `${total > 0 ? Math.min(100, (credits / total) * 100) : 0}%`;
-  const share = monthly > 0 ? subscriptionCredits / monthly : 0;
-  const color = share > 0.5 ? 'bg-green-500' : share > 0.2 ? 'bg-amber-500' : 'bg-red-500';
+  // A number and no bar: with credits rolled over from last month a bar stays full while they are used.
+  const left = subscriptionCredits + topUpCredits;
+  const share = monthly > 0 ? left / monthly : 0;
+  const color = share > 0.5 ? 'text-green-400' : share > 0.2 ? 'text-amber-400' : 'text-red-400';
   const n = (credits: number) => credits.toLocaleString('en-US');
 
   return (
     <div className="space-y-2">
-      <div className="w-full bg-gray-800 rounded-full h-1.5 overflow-hidden flex">
-        <div className={`${color} h-full transition-all`} style={{ width: width(subscriptionCredits) }} title={`${n(subscriptionCredits)} plan credits left`} />
-        {topUpCredits > 0 && (
-          <div className="bg-violet-500 h-full transition-all" style={{ width: width(topUpCredits) }} title={`${n(topUpCredits)} top-up credits left`} />
-        )}
-      </div>
+      <p className={`text-lg font-semibold leading-none ${color}`}>{n(left)} <span className="text-xs font-normal text-gray-400">credits left</span></p>
       <p className="text-[9px] text-gray-600">
-        {n(subscriptionCredits + topUpCredits)} credits left
-        {topUpCredits > 0 && <span className="text-violet-400/70"> · {n(topUpCredits)} from top-ups</span>}
-        {` · +${n(monthly)} every month, unused ones roll over up to ${ROLLOVER_MONTHS} months`}
+        {topUpCredits > 0 && <span className="text-violet-400/70">{n(topUpCredits)} of them from top-ups · </span>}
+        {`+${n(monthly)} every month, unused ones roll over up to ${ROLLOVER_MONTHS} months`}
       </p>
       {showCosts && (
         <div className="space-y-1 pt-1">

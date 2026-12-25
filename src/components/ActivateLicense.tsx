@@ -235,9 +235,7 @@ function ActivatedView({ license, onLicenseChange, onClose }: {
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
   const tier = license.tier === 'studio' ? 'studio' : 'pro';
-  const balance = useCredits();
-  const subCredits = balance.subscriptionCredits;
-  const topUpCredits = balance.topUpCredits;
+  useCredits(); // redraw when the balance changes
   const daysUntilNext = licenseService.getDaysUntilNextCredit();
   const monthlyPool = PLANS[tier].monthlyCredits;
 
@@ -280,13 +278,8 @@ function ActivatedView({ license, onLicenseChange, onClose }: {
       {/* Credit balance */}
       <div className="border-t border-gray-800 pt-3 space-y-3">
         <div className="space-y-1">
-          <div className="flex justify-between text-[10px]">
-            <span className="text-gray-400">
-              {n(subCredits)} plan{topUpCredits > 0 ? ` + ${n(topUpCredits)} top-up = ${n(subCredits + topUpCredits)}` : ''} credits
-            </span>
-            <span className="text-gray-600">+{n(monthlyPool)}{daysUntilNext !== null ? ` in ${daysUntilNext}d` : ' every month'}</span>
-          </div>
           <CreditUsageBar showCosts={false} />
+          {daysUntilNext !== null && <p className="text-[9px] text-gray-600">Next {n(monthlyPool)} {daysUntilNext === 0 ? 'today' : daysUntilNext === 1 ? 'tomorrow' : `in ${daysUntilNext} days`}</p>}
         </div>
 
         {/* Buy more credits */}

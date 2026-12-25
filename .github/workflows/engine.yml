@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [main]
-    paths: ['public/localSetup.mjs', 'scripts/check-engine.mjs', '.github/workflows/engine.yml']
+    paths: ['public/localSetup.mjs', 'public/voice.mjs', 'scripts/check-engine.mjs', '.github/workflows/engine.yml']
 
 permissions:
   contents: read

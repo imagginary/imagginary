@@ -75,8 +75,9 @@ export async function speakWithSystem({ text, edgeVoice, gender, outWav, platfor
   }
   if (platform === 'win32') {
     // Values are passed through the environment and standard input, never inside the script.
-    const script = `Add-Type -AssemblyName System.Speech
-$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+    // No commands from PowerShell's modules: next to a newer PowerShell the wrong ones load.
+    const script = `[void][Reflection.Assembly]::LoadWithPartialName('System.Speech')
+$s = [System.Speech.Synthesis.SpeechSynthesizer]::new()
 $g = [System.Speech.Synthesis.VoiceGender]$args[1]
 try { $s.SelectVoiceByHints($g, [System.Speech.Synthesis.VoiceAge]::Adult, 0, [System.Globalization.CultureInfo]$args[2]) } catch {}
 $s.SetOutputToWaveFile($args[0])
