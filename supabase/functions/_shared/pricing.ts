@@ -39,6 +39,7 @@ export const TOPUPS: Record<TopupPack, { credits: number; usd: number }> = {
 export type Feature =
   | 'panel'
   | 'character_panel'
+  | 'best_panel'
   | 'inpaint'
   | 'pose'
   | 'motion'
@@ -67,6 +68,9 @@ export interface FeaturePrice {
 export const FEATURES: Record<Feature, FeaturePrice> = {
   panel:           { label: 'Panel',                 model: 'meta/muse-image-2',                           credits: 1,   unit: 'image',          usd: 0.01,   minUnits: 1, maxUnits: 1 },
   character_panel: { label: 'Panel with characters', model: 'meta/muse-image-2/edit',                      credits: 1,   unit: 'image',          usd: 0.01,   minUnits: 1, maxUnits: 1 },
+  // Measured: $0.0101 (16:9) to $0.0176 (square) for the picture, about $0.003 for its words, and $0.0046 for each of the
+  // four pictures it can be shown. That is only true in the shape that src/services/smallCopy.ts gives them.
+  best_panel:      { label: 'Panel in best quality', model: 'openai/gpt-image-2.5/sunburst/edit',          credits: 4,   unit: 'image',          usd: 0.04,   minUnits: 1, maxUnits: 1 },
   inpaint:         { label: 'Edit region',           model: 'blackforestlabs/flux-3.1/fast/edit-image',    credits: 2,   unit: 'image',          usd: 0.015,  minUnits: 1, maxUnits: 1 },
   pose:            { label: 'Pose',                  model: 'blackforestlabs/flux-3.1/fast/edit-image',    credits: 2,   unit: 'image',          usd: 0.015,  minUnits: 1, maxUnits: 1 },
   // Clips can run up to 0.7 s longer than the 5 s we ask for, at $0.04 per second.
@@ -81,8 +85,13 @@ export const FEATURES: Record<Feature, FeaturePrice> = {
 /** Model used for panels in a style the user trained: $0.01 per megapixel, so one megapixel at most. Same credit price as a panel. */
 export const STYLE_PANEL_MODEL = 'fal-ai/krea-2/turbo/lora';
 
+/** Draws a panel in best quality when there is no picture to show it. Same price. */
+export const BEST_PANEL_MODEL = 'openai/gpt-image-2.5/sunburst/text-to-image';
+
 /** Characters whose reference picture is sent along. The price does not depend on it. */
 export const MAX_REFERENCES = 5;
+/** Best quality charges for every picture it is shown. */
+export const BEST_REFERENCES = 4;
 
 /** Credits for `units` of a feature. Units are rounded up and clamped to the minimum. */
 export function creditCost(feature: Feature, units = 1): number {
@@ -100,6 +109,11 @@ export function cloudSize(width: unknown, height: unknown, allowLarge: boolean):
   const area = allowLarge && w * h > MEGAPIXEL ? Math.min(w * h, 2 * MEGAPIXEL) : 1280 * 720;
   const step = (n: number) => Math.max(256, Math.floor(n / 16 + 1e-6) * 16);
   return { width: step(Math.sqrt(area * ratio)), height: step(Math.sqrt(area / ratio)) };
+}
+
+/** Same shape at two megapixels, which costs no more than one with the model for best quality. */
+export function bestSize(width: unknown, height: unknown): { width: number; height: number } {
+  return cloudSize((Number(width) || 768) * 4, (Number(height) || 432) * 4, true);
 }
 
 /**

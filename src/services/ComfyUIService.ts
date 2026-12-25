@@ -7,12 +7,13 @@ import { licenseService, creditCost } from './LicenseService';
 import { CloudFeatureError, runCloudMedia, isCanceled } from './CloudService';
 import { askForLocal } from './localQuestion';
 import type { ProgressFn } from './CloudService';
-import { MAX_REFERENCES } from '../../supabase/functions/_shared/pricing';
+import { BEST_REFERENCES, MAX_REFERENCES } from '../../supabase/functions/_shared/pricing';
 import type { EarlierPanel } from './sameScene';
 import { getComfyUIUrl } from '../config/services';
 import { keepOutside, markRegion } from './regionEdit';
 import { toGrey, wantsGrey } from './blackAndWhite';
 import { shotText } from './shotText';
+import { smallCopy } from './smallCopy';
 import type { OwnSettings } from './shotText';
 
 // In packaged Electron the renderer runs from file:// (null origin) and ComfyUI rejects
@@ -433,7 +434,10 @@ export class ComfyUIService {
     return local();
   }
 
-  /** `shot` is what the user wrote and set, for the cloud. `prompt` is the app's reading of it, for the local engine. */
+  /**
+   * `shot` is what the user wrote and set, for the cloud. `prompt` is the app's reading of it, for the local engine.
+   * `best` asks for the stronger model. The local engine never stands in for it: its drawing is not what was asked for.
+   */
   async generateImage(
     shot: { description: string; own?: OwnSettings; notes?: string },
     prompt: StructuredPrompt,
@@ -442,7 +446,8 @@ export class ComfyUIService {
     characterIds: string[] = [],
     style?: StyleProfile,
     shotAngle: string = '',
-    earlier: EarlierPanel[] = []
+    earlier: EarlierPanel[] = [],
+    best = false
   ): Promise<string> {
     const { width, height } = aspectRatio;
     const characters = characterIds.map((id) => characterLibraryService.get(id)).filter((c): c is NonNullable<typeof c> => !!c);
@@ -463,6 +468,23 @@ export class ComfyUIService {
     }).join('; ');
     const styleWords = style?.promptSuffix ?? getStyleSuffix(prompt);
     const text = shotText({ ...shot, characters: describe(withReferences && !twoSteps ? 1 : 0), style: styleWords });
+    const finished = (image: string) => {
+      telemetryService.track('panel_generated_cloud', { characters: references.length > 0 });
+      onProgress?.(100, 'Done');
+      return wantsGrey(styleWords) ? toGrey(image) : image;
+    };
+
+    if (best) {
+      if (style?.loraUrl) throw new Error('Best quality is not available in a style you trained yourself.');
+      onProgress?.(5, 'Drawing in best quality…');
+      const people = references.slice(0, BEST_REFERENCES);
+      const [small, before] = await Promise.all([
+        Promise.all(people.map(smallCopy)),
+        Promise.all(scene.slice(0, BEST_REFERENCES - people.length).map(async (e) => ({ ...e, image: await smallCopy(e.image) }))),
+      ]);
+      return finished(await runCloudMedia('cloud-best-panel', (api) => api.cloudBestPanel({ prompt: text, width, height, references: small, earlier: before }), onProgress));
+    }
+
     const cost = (withReferences ? creditCost('character_panel') : 0) + (withReferences && !twoSteps ? 0 : creditCost('panel'));
 
     return this.cloudOrLocal(cost, async () => {
@@ -480,9 +502,7 @@ export class ComfyUIService {
           console.warn('[cloud] the characters could not be matched, keeping the first drawing:', err);
         }
       }
-      telemetryService.track('panel_generated_cloud', { characters: references.length > 0 });
-      onProgress?.(100, 'Done');
-      return wantsGrey(styleWords) ? toGrey(image) : image;
+      return finished(image);
     }, () => this.generateImageLocal(prompt, aspectRatio, onProgress, characterIds, style, shotAngle), onProgress);
   }
 

@@ -12,7 +12,7 @@ import { assertFalUrl, falClient } from './fal.ts';
 import { dodoClient, productResolver } from './dodo.ts';
 import { mediaSeconds } from './media.ts';
 import {
-  cloudSize, creditCost, DAILY_LIMITS, FEATURES, MAX_REFERENCES, PLANS, ROLLOVER_MONTHS, STYLE_PANEL_MODEL, TOPUPS,
+  BEST_PANEL_MODEL, BEST_REFERENCES, bestSize, cloudSize, creditCost, DAILY_LIMITS, FEATURES, MAX_REFERENCES, PLANS, ROLLOVER_MONTHS, STYLE_PANEL_MODEL, TOPUPS,
 } from './pricing.ts';
 import type { DailyKind, Feature } from './pricing.ts';
 
@@ -83,6 +83,15 @@ export function scenePrompt(prompt: string): string {
   const style = scene.slice(Math.max(0, scene.lastIndexOf('Style:')));
   const grey = /\bblack[- ]and[- ]white\b/i.test(style) ? ' The whole picture is black, white and grey only: a colour named above just says how light or dark that thing is.' : '';
   return `${scene}${/[.!?]["'”’]?$/.test(scene) ? '' : '.'}${grey} Fill the whole image with this one scene: it runs off all four edges, and no blank paper shows around it. Do not add captions, titles, panel numbers, notes, arrows, frame borders or signatures. Show only the people the description speaks of; in a place it calls empty or deserted there is nobody else, not even far away. Unless described otherwise, everyone has a complete, natural body: both arms and both legs, down to the hands and feet wherever these are in the picture. Things on the ground stand clear of people's feet. Lettering may appear only on things in the scene, such as signs. It is in the language of this description, unless that names a country or city where people write another.`;
+}
+
+const FAR = /\b(wide|full|long|master|establishing|aerial)[- ](shot|angle|view)|\bfull[- ](body|length|figure)|\bbird'?s[- ]eye|\bpanoram|\b(far away|from a distance|in the distance)\b/i;
+
+/** For the standard model, which likes to step back and show the whole room. Shots that want distance stay as they are. */
+export function closePrompt(prompt: string): string {
+  const scene = scenePrompt(prompt);
+  if (FAR.test(prompt)) return scene;
+  return `${scene} Place the camera close, as a film does: the people and what they do fill most of the picture, and of the place around them you see only what the description needs. Faces, hands and everything the description names stay inside the picture.`;
 }
 
 // ── Accounts ────────────────────────────────────────────────────────────────
@@ -194,13 +203,31 @@ function nextPanelPrompt(refs: number, samePlace: boolean[], words: string): str
   ].filter(Boolean).join(' ');
 }
 
+interface Pictures { refs: string[]; earlier: { url: string; samePlace: boolean }[] }
+
+/** The pictures a panel is drawn from: its characters first, then finished panels of the same scene. */
+function picturesOf(p: Body, max = MAX_REFERENCES): Pictures {
+  const refs = (Array.isArray(p.reference_urls) ? p.reference_urls : []).slice(0, max).map((u: unknown) => assertFalUrl(u, 'Character image'));
+  const earlier = (Array.isArray(p.earlier_panels) && !p.scene_url ? p.earlier_panels : []).slice(0, max - refs.length)
+    .map((e: any) => ({ url: assertFalUrl(e?.url, 'Earlier panel'), samePlace: e?.same_place === true }));
+  return { refs, earlier };
+}
+
+/** The words for a new panel, with what the model has to know about its pictures. */
+function panelPrompt({ refs, earlier }: Pictures, words: string): string {
+  if (earlier.length) return nextPanelPrompt(refs.length, earlier.map((e) => e.samePlace), words);
+  if (!refs.length) return words;
+  const who = refs.length === 1 ? 'the character shown in image 1' : `the characters shown in images 1 to ${refs.length}`;
+  return `Create a new picture with ${who}. Keep the face, hair, build and clothing the same as in the reference, but take neither its colours nor its drawing style: the style named below decides those, also whether the picture is black and white. Scene: ${words}`;
+}
+
 async function buildJob(feature: Feature, p: Body, a: Account, deps: Deps): Promise<Job> {
   const { model } = FEATURES[feature];
   switch (feature) {
     case 'panel': {
       const words = text(p.prompt, 'prompt', 4000);
       const cost = creditCost('panel');
-      if (!p.lora_url) return { model, cost, input: { prompt: scenePrompt(words), image_size: cloudSize(p.width, p.height, a.tier === 'studio'), output_format: 'png' } };
+      if (!p.lora_url) return { model, cost, input: { prompt: closePrompt(words), image_size: cloudSize(p.width, p.height, a.tier === 'studio'), output_format: 'png' } };
       const scale = Math.min(2, Math.max(0.1, Number(p.lora_scale) || 1));
       return {
         model: STYLE_PANEL_MODEL, cost,
@@ -208,23 +235,30 @@ async function buildJob(feature: Feature, p: Body, a: Account, deps: Deps): Prom
       };
     }
     case 'character_panel': {
-      const refs = (Array.isArray(p.reference_urls) ? p.reference_urls : []).slice(0, MAX_REFERENCES).map((u: unknown) => assertFalUrl(u, 'Character image'));
-      const earlier = (Array.isArray(p.earlier_panels) && !p.scene_url ? p.earlier_panels : []).slice(0, MAX_REFERENCES - refs.length)
-        .map((e: any) => ({ url: assertFalUrl(e?.url, 'Earlier panel'), samePlace: e?.same_place === true }));
+      const pictures = picturesOf(p), { refs, earlier } = pictures;
       if (!refs.length && !earlier.length) throw new CloudError('bad_request', 'A character image is required');
-      const words = scenePrompt(text(p.prompt, 'prompt', 3500));
+      const words = text(p.prompt, 'prompt', 3500);
       // With a finished drawing of the scene (made in a trained style), only its characters are redrawn.
       const scene = p.scene_url ? [assertFalUrl(p.scene_url, 'Scene')] : [];
-      const who = refs.length === 1 ? 'the character shown in image 1' : `the characters shown in images 1 to ${refs.length}`;
       const prompt = scene.length
-        ? `Image 1 is a finished drawing. ${refs.length === 1 ? 'Image 2 is a reference picture of its character' : `Images 2 to ${refs.length + 1} are reference pictures of its characters`}. Redraw each of these characters in image 1 with exactly the face, age, hair, build and clothing of their reference picture. Keep everything else in image 1 as it is: composition, poses, background, light, and above all its drawing style and its colours. Do not copy the style or the colours of the reference pictures. What image 1 shows: ${words}`
-        : earlier.length ? nextPanelPrompt(refs.length, earlier.map((e: { samePlace: boolean }) => e.samePlace), words)
-        : `Create a new picture with ${who}. Keep the face, hair, build and clothing the same as in the reference, but take neither its colours nor its drawing style: the style named below decides those, also whether the picture is black and white. Scene: ${words}`;
+        ? `Image 1 is a finished drawing. ${refs.length === 1 ? 'Image 2 is a reference picture of its character' : `Images 2 to ${refs.length + 1} are reference pictures of its characters`}. Redraw each of these characters in image 1 with exactly the face, age, hair, build and clothing of their reference picture. Keep everything else in image 1 as it is: composition, poses, background, light, and above all its drawing style and its colours. Do not copy the style or the colours of the reference pictures. What image 1 shows: ${scenePrompt(words)}`
+        : panelPrompt(pictures, closePrompt(words));
       return {
         model, cost: creditCost('character_panel'),
         input: {
           prompt,
-          image_urls: [...scene, ...refs, ...earlier.map((e: { url: string }) => e.url)], image_size: cloudSize(p.width, p.height, a.tier === 'studio'), output_format: 'png',
+          image_urls: [...scene, ...refs, ...earlier.map((e) => e.url)], image_size: cloudSize(p.width, p.height, a.tier === 'studio'), output_format: 'png',
+        },
+      };
+    }
+    case 'best_panel': {
+      const pictures = picturesOf(p, BEST_REFERENCES);
+      const image_urls = [...pictures.refs, ...pictures.earlier.map((e) => e.url)];
+      return {
+        model: image_urls.length ? model : BEST_PANEL_MODEL, cost: creditCost('best_panel'),
+        input: {
+          prompt: panelPrompt(pictures, scenePrompt(text(p.prompt, 'prompt', 3500))), ...(image_urls.length ? { image_urls } : {}),
+          image_size: bestSize(p.width, p.height), quality: 'medium', output_format: 'png', // "high" costs four times as much
         },
       };
     }

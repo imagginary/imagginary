@@ -16,6 +16,8 @@ interface PanelViewerProps {
   progress: GenerationProgress | null;
   effectiveAspectRatio?: AspectRatio;
   onInpaintEdit?: (panelId: string, maskData: string, editDescription: string) => void;
+  /** Draws the panel again with the stronger model. Not there in a style the user trained: that needs its own model. */
+  onBestQuality?: () => void;
   onUndoEdit?: (panelId: string) => void;
   onAnimatePanel?: (panelId: string, motionDescription: string, motionEngine: MotionEngine) => void;
   onClearMotion?: (panelId: string) => void;
@@ -77,6 +79,7 @@ export default function PanelViewer({
   progress,
   effectiveAspectRatio,
   onInpaintEdit,
+  onBestQuality,
   onUndoEdit,
   onAnimatePanel,
   onClearMotion,
@@ -127,6 +130,7 @@ export default function PanelViewer({
 
   // Pro gate tooltip visibility
   const [showAnimateGate, setShowAnimateGate] = useState(false);
+  const [showBestGate, setShowBestGate] = useState(false);
   const [showMotionLibraryGate, setShowMotionLibraryGate] = useState(false);
   const [showVideoTransferGate, setShowVideoTransferGate] = useState(false);
   const [showPoseGate, setShowPoseGate] = useState(false);
@@ -197,6 +201,7 @@ export default function PanelViewer({
     if (!showAnimateGate && !showMotionLibraryGate && !showVideoTransferGate && !showPoseGate) return;
     const dismiss = () => {
       setShowAnimateGate(false);
+      setShowBestGate(false);
       setShowMotionLibraryGate(false);
       setShowVideoTransferGate(false);
       setShowPoseGate(false);
@@ -718,7 +723,7 @@ export default function PanelViewer({
                     {progress?.status === 'parsing'
                       ? 'Reading your description…'
                       : isPro
-                        ? 'Credits come back if this fails'
+                        ? /Downloading/.test(progress?.message ?? '') ? 'It is finished and on its way to you' : 'Credits come back if this fails'
                         : isAnimating
                           ? '3–8 minutes on Apple Silicon · faster in Pro, in the cloud'
                           : 'Drawing on this computer'}
@@ -848,7 +853,7 @@ export default function PanelViewer({
 
       {/* Toolbar row — Edit Region + Animate + Pose + History buttons */}
       {(canEdit || canAnimate || canPose || hasRevisions) && !isGenerating && (
-        <div className="w-full px-6 pb-1 flex items-center gap-2">
+        <div className="w-full px-6 pb-1 flex flex-wrap items-center gap-x-2 whitespace-nowrap">
           {canEdit && (
             <button
               onClick={() => { setEditMode((v) => !v); setAnimateMode(false); }}
@@ -864,6 +869,40 @@ export default function PanelViewer({
             </button>
           )}
 
+          {canEdit && onBestQuality && (
+            <div className="relative">
+              <button
+                onClick={(e) => {
+                  if (!isPro) { e.stopPropagation(); setShowBestGate((v) => !v); setShowAnimateGate(false); setShowPoseGate(false); setShowMotionLibraryGate(false); setShowVideoTransferGate(false); return; }
+                  setEditMode(false);
+                  setHasMask(false);
+                  onBestQuality();
+                }}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs transition-colors ${
+                  isPro ? 'text-imagginary-400 hover:text-imagginary-300 hover:bg-gray-800' : 'text-gray-600 hover:text-gray-400 hover:bg-gray-800'
+                }`}
+                title={isPro ? 'Best Quality — a stronger model draws this panel again. The picture you have now stays in the history.' : 'Best Quality — Pro feature'}
+              >
+                {isPro ? <Sparkles className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                {isPro ? `Best Quality · ${creditCost('best_panel')} credits` : 'Best Quality'}
+              </button>
+              {showBestGate && (
+                <div
+                  className="absolute bottom-full left-0 mb-2 w-64 bg-gray-950 border border-gray-800 rounded-xl shadow-xl z-50 whitespace-normal"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <ProFeatureGate
+                    feature="Best Quality"
+                    description="For a shot that has to be right: a stronger model in the cloud draws the panel again."
+                    highlight={`${creditCost('best_panel')} credits per panel`}
+                    onUpgrade={() => { setShowBestGate(false); onUpgrade?.(); }}
+                    tierRequired="pro"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           {canAnimate && (
             <div className="relative">
               <button
@@ -871,6 +910,7 @@ export default function PanelViewer({
                   if (!isPro) {
                     e.stopPropagation();
                     setShowAnimateGate((v) => !v);
+                    setShowBestGate(false);
                     setShowPoseGate(false);
                     setShowMotionLibraryGate(false);
                     setShowVideoTransferGate(false);
@@ -902,7 +942,7 @@ export default function PanelViewer({
               </button>
               {showAnimateGate && (
                 <div
-                  className="absolute bottom-full left-0 mb-2 w-64 bg-gray-950 border border-gray-800 rounded-xl shadow-xl z-50"
+                  className="absolute bottom-full left-0 mb-2 w-64 bg-gray-950 border border-gray-800 rounded-xl shadow-xl z-50 whitespace-normal"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <ProFeatureGate
@@ -935,7 +975,7 @@ export default function PanelViewer({
           {hasPoseEligiblePanel && !isPro && (
             <div className="relative">
               <button
-                onClick={(e) => { e.stopPropagation(); setShowPoseGate((v) => !v); setShowMotionLibraryGate(false); setShowVideoTransferGate(false); }}
+                onClick={(e) => { e.stopPropagation(); setShowPoseGate((v) => !v); setShowBestGate(false); setShowMotionLibraryGate(false); setShowVideoTransferGate(false); }}
                 className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs text-gray-600 hover:text-gray-400 hover:bg-gray-800 transition-colors"
                 title="Pose Engine — Pro feature"
               >
@@ -944,7 +984,7 @@ export default function PanelViewer({
               </button>
               {showPoseGate && (
                 <div
-                  className="absolute bottom-full left-0 mb-2 w-64 bg-gray-950 border border-gray-800 rounded-xl shadow-xl z-50"
+                  className="absolute bottom-full left-0 mb-2 w-64 bg-gray-950 border border-gray-800 rounded-xl shadow-xl z-50 whitespace-normal"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <ProFeatureGate
@@ -964,7 +1004,7 @@ export default function PanelViewer({
             <div className="relative">
               <button
                 onClick={(e) => {
-                  if (!isPro) { e.stopPropagation(); setShowMotionLibraryGate((v) => !v); setShowPoseGate(false); setShowVideoTransferGate(false); return; }
+                  if (!isPro) { e.stopPropagation(); setShowMotionLibraryGate((v) => !v); setShowBestGate(false); setShowPoseGate(false); setShowVideoTransferGate(false); return; }
                   onOpenMotionLibrary?.();
                 }}
                 className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs transition-colors ${
@@ -978,7 +1018,7 @@ export default function PanelViewer({
               </button>
               {showMotionLibraryGate && (
                 <div
-                  className="absolute bottom-full left-0 mb-2 w-64 bg-gray-950 border border-gray-800 rounded-xl shadow-xl z-50"
+                  className="absolute bottom-full left-0 mb-2 w-64 bg-gray-950 border border-gray-800 rounded-xl shadow-xl z-50 whitespace-normal"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <ProFeatureGate
@@ -998,7 +1038,7 @@ export default function PanelViewer({
             <div className="relative">
               <button
                 onClick={(e) => {
-                  if (!isPro) { e.stopPropagation(); setShowVideoTransferGate((v) => !v); setShowPoseGate(false); setShowMotionLibraryGate(false); return; }
+                  if (!isPro) { e.stopPropagation(); setShowVideoTransferGate((v) => !v); setShowBestGate(false); setShowPoseGate(false); setShowMotionLibraryGate(false); return; }
                   onOpenVideoTransfer?.();
                 }}
                 className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs transition-colors ${
@@ -1012,7 +1052,7 @@ export default function PanelViewer({
               </button>
               {showVideoTransferGate && (
                 <div
-                  className="absolute bottom-full left-0 mb-2 w-64 bg-gray-950 border border-gray-800 rounded-xl shadow-xl z-50"
+                  className="absolute bottom-full left-0 mb-2 w-64 bg-gray-950 border border-gray-800 rounded-xl shadow-xl z-50 whitespace-normal"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <ProFeatureGate

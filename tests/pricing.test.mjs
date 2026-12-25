@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  cloudSize, creditCost, FEATURES, MAX_USD_PER_CREDIT, netUsd, PLANS, TOPUPS,
+  bestSize, cloudSize, creditCost, FEATURES, MAX_USD_PER_CREDIT, netUsd, PLANS, TOPUPS,
 } from '../supabase/functions/_shared/pricing.ts';
 
 test('no feature costs us more per credit than the limit', () => {
@@ -24,6 +24,13 @@ test('length-based prices round up and respect the minimum', () => {
   assert.equal(creditCost('lipsync', 5), 30);
   assert.equal(creditCost('lipsync', 5.01), 36);
   assert.equal(creditCost('voice', 151 / 150), 2);
+});
+
+test('best quality is two megapixels in every shape', () => {
+  for (const [w, h] of [[768, 432], [856, 360], [768, 576], [512, 512], [432, 768], [1536, 864]]) {
+    const { width, height } = bestSize(w, h);
+    assert.ok(width * height > 1.9e6 && width * height <= 2e6 && Math.abs(width / height - w / h) / (w / h) < 0.04, `${w}x${h} became ${width}x${height}`);
+  }
 });
 
 test('panels keep their shape and stay within the size the price allows', () => {

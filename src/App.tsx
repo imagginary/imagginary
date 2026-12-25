@@ -461,6 +461,7 @@ export default function App() {
     overrideConstraints?: Partial<ShotConstraints>,
     panelOverride?: Panel,
     panels: Panel[] = project.panels,
+    best = false,
   ): Promise<string | undefined> {
     if (!description.trim()) return;
     // Pro and Studio read and draw shots in the cloud. The free app needs both local engines.
@@ -558,7 +559,8 @@ export default function App() {
         characterIds,
         project.style,
         structuredPrompt.angle,
-        panel ? earlierPanels(panel, panels, project.style.id) : []
+        panel ? earlierPanels(panel, panels, project.style.id) : [],
+        best
       );
 
       let savedPath: string | null = null;
@@ -669,6 +671,11 @@ export default function App() {
   function handleRegenerate() {
     if (!activePanelId || !activePanel) return;
     generate(activePanelId, shotInput || activePanel.shotDescription);
+  }
+
+  function handleBestQuality() {
+    if (!activePanelId || !activePanel) return;
+    generate(activePanelId, shotInput || activePanel.shotDescription, undefined, undefined, undefined, undefined, true);
   }
 
   function handleUpdateStructuredPrompt(panelId: string, updates: Partial<StructuredPrompt>) {
@@ -1620,6 +1627,7 @@ export default function App() {
             progress={progress}
             effectiveAspectRatio={effectiveAspectRatio}
             onInpaintEdit={handleInpaintEdit}
+            onBestQuality={project.style?.loraUrl ? undefined : handleBestQuality}
             onUndoEdit={handleUndoEdit}
             onAnimatePanel={handleAnimatePanel}
             onClearMotion={handleClearMotion}
