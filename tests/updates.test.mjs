@@ -33,6 +33,24 @@ test('the window hears about a new version once it is ready, and only then can i
   assert.equal(installed, 1);
 });
 
+test('an app that stays open keeps looking until a new version is ready', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let looked = 0;
+  const autoUpdater = Object.assign(new EventEmitter(), {
+    checkForUpdates: async () => { looked++; if (looked === 1) { autoUpdater.emit('error', new Error('offline')); throw new Error('offline'); } },
+    quitAndInstall: () => {},
+  });
+  const updates = registerUpdates({ autoUpdater, ipcMain: { handle: () => {} }, send: () => {}, log: () => {} });
+  const stop = updates.watch();
+  assert.equal(looked, 1); // at once
+  t.mock.timers.tick(4 * 60 * 60 * 1000);
+  assert.equal(looked, 2); // again later, although the first time failed
+  autoUpdater.emit('update-downloaded', { version: '1.1.1' });
+  t.mock.timers.tick(24 * 60 * 60 * 1000);
+  assert.equal(looked, 2); // it is there already
+  stop();
+});
+
 test('a release that installed apps could not update to is stopped', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-'));
   t.after(() => fs.rmSync(dir, { recursive: true }));

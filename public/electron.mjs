@@ -306,7 +306,7 @@ app.whenReady().then(async () => {
     autoUpdater, ipcMain,
     send: (channel, data) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, data); },
   });
-  if (app.isPackaged && !START_TEST) updates.check();
+  if (app.isPackaged && !START_TEST) updates.watch();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
