@@ -1,3 +1,6 @@
+/** Many people leave the app open for days, so looking only at the start is not enough. */
+const CHECK_EVERY = 4 * 60 * 60 * 1000;
+
 /** Fetches a new version in the background and tells the window once it only needs a restart. */
 export function registerUpdates({ autoUpdater, ipcMain, send, log = console.error }) {
   let ready = null;
@@ -11,5 +14,18 @@ export function registerUpdates({ autoUpdater, ipcMain, send, log = console.erro
     if (ready) autoUpdater.quitAndInstall(false, true);
     return !!ready;
   });
-  return { check: () => autoUpdater.checkForUpdates().catch(() => { /* the error event has logged it */ }) };
+  const check = async () => {
+    if (ready) return; // it waits for a restart; looking again would fetch it again
+    try { await autoUpdater.checkForUpdates(); } catch { /* the error event has logged it */ }
+  };
+  return {
+    check,
+    /** Looks now and then every few hours, so a check that failed without internet is made up for as well. */
+    watch: (every = CHECK_EVERY) => {
+      const timer = setInterval(check, every);
+      timer.unref?.();
+      check();
+      return () => clearInterval(timer);
+    },
+  };
 }
