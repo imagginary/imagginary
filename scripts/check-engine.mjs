@@ -24,6 +24,7 @@ fs.mkdirSync(home, { recursive: true });
 const port = Number(process.env.PORT ?? 8198);
 const started = Date.now();
 let said = '';
+const lines = []; // the last ones are shown if it fails
 
 const setup = createLocalSetup({
   home, resourcesPath: home, ollama: path.join(home, 'none'), // only the engine is checked here
@@ -33,7 +34,7 @@ const setup = createLocalSetup({
   ...(process.env.CARD ? { graphicsCard: async () => process.env.CARD } : {}),
   times: { retry: 1000 },
   onChange: ({ step, message }) => { const s = `${step} ${message.replace(/: [\d,]+ .*MB/, '')}`; if (step > 1 && s !== said) console.log(`${Math.round((Date.now() - started) / 1000)} s  ${message}`); said = s; },
-  log: (line) => { if (/rror|failed|did not|Successfully|draws on|Device:|pytorch version/.test(line)) console.log(`    ${line.slice(0, 1500)}`); },
+  log: (line) => { lines.push(line); if (/rror|failed|did not|Successfully|draws on|Device:|pytorch version/.test(line)) console.log(`    ${line.slice(0, 1500)}`); },
 });
 
 /** Draws one panel like the app. An engine can start, report success and still make only black pictures. */
@@ -79,6 +80,7 @@ try {
   if (!process.env.STAY) setup.quit();
 }
 
+if (problem) console.log(lines.slice(-40).join('\n'));
 console.log(problem ? `FAILED: ${problem}` : `OK: a new customer can draw, after ${Math.round((Date.now() - started) / 1000)} s`);
 if (process.env.STAY && !problem) { console.log(`The engine keeps running on port ${port}. Stop it with Ctrl-C.`); await new Promise(() => {}); }
 if (!keep) { await new Promise((r) => setTimeout(r, 2000)); fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); }
