@@ -82,11 +82,12 @@ const localSetup = createLocalSetup({
 });
 
 /** Starts what is installed, and downloads the rest for those who draw on this computer. */
-function startLocalParts() {
+async function startLocalParts() {
   if (!app.isPackaged || START_TEST) return; // in development you start Ollama and ComfyUI yourself
-  void localSetup.start({
-    download: fetchMissing({ choice: store.get('localDrawing'), licensed: !!readLicense(), done: fs.existsSync(setupDoneFlag()) }),
-  });
+  const choice = store.get('localDrawing'), licensed = !!readLicense();
+  const { phase } = await localSetup.start({ download: fetchMissing({ choice, licensed, done: fs.existsSync(setupDoneFlag()) }) });
+  // Installed by a version that did not use the graphics card on Windows
+  if (phase === 'ready' && fetchMissing({ choice, licensed, done: false })) void localSetup.getFaster();
 }
 
 // ── Windows ──────────────────────────────────────────────────────────────────
@@ -1495,7 +1496,8 @@ function readLicense() {
 function writeLicense(license) {
   fs.writeFileSync(getLicensePath(), JSON.stringify(signLicense(license), null, 2), 'utf8');
   // Drawing moves to the cloud: downloads that the user did not ask for are not needed any more.
-  if (localSetup.state().phase === 'working' && localSetup.state().download && store.get('localDrawing') !== true) void localSetup.stop();
+  const { phase, download, faster } = localSetup.state();
+  if (((phase === 'working' && download) || faster === 'loading') && store.get('localDrawing') !== true) void localSetup.stop();
 }
 
 registerCloudHandlers({

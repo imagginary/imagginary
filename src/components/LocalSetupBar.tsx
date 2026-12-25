@@ -24,7 +24,7 @@ export default function LocalSetupBar({ drawing, setup, onHide }: Props) {
         {canStop && (
           <>
             <p className="text-[11px] text-gray-500 mt-1 truncate">
-              Part {setup.step} of 3{setup.message && `: ${setup.message}`}
+              {[setup.step > 0 && `Part ${setup.step} of 3`, setup.message].filter(Boolean).join(': ')}
             </p>
             <div className="mt-1.5 h-1 bg-gray-800 rounded-full overflow-hidden">
               <div

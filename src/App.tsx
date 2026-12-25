@@ -18,7 +18,7 @@ import ContentRulesModal from './components/ContentRulesModal';
 import PrivacyModal from './components/PrivacyModal';
 import UpdateBar from './components/UpdateBar';
 import { useLocalSetup } from './hooks/useLocalSetup';
-import { localDrawing } from './services/localDrawing';
+import { fasterDrawing, localDrawing } from './services/localDrawing';
 import SharedStudioPanel from './components/SharedStudioPanel';
 import ShareProjectModal from './components/ShareProjectModal';
 import SharedStudioOnboarding from './components/SharedStudioOnboarding';
@@ -170,7 +170,8 @@ export default function App() {
   const setup = useLocalSetup();
   const drawing = localDrawing(setup, serviceStatus, modelMissing, isPro);
   // Pro and Studio only see it when they asked for local drawing.
-  const showLocalBar = !localBarHidden && !drawing.ready && (isPro ? setup.download : setup.phase !== 'off' || !drawing.busy);
+  const faster = drawing.ready ? fasterDrawing(setup) : null;
+  const showLocalBar = !localBarHidden && (faster ? !isPro : !drawing.ready && (isPro ? setup.download : setup.phase !== 'off' || !drawing.busy));
   const shownStatus: ServiceStatus = setup.phase === 'working'
     ? { ollama: serviceStatus.ollama === 'connected' ? 'connected' : 'checking', comfyui: serviceStatus.comfyui === 'connected' ? 'connected' : 'checking' }
     : serviceStatus;
@@ -323,7 +324,7 @@ export default function App() {
   /** The panel that waits for the setup, so its message goes away when drawing works. */
   const blocked = useRef(false);
   const wasBusy = useRef(false);
-  useEffect(() => { setLocalBarHidden(false); }, [setup.phase]);
+  useEffect(() => { setLocalBarHidden(false); }, [setup.phase, setup.faster]);
   useEffect(() => {
     if (setup.phase === 'working' && setup.download) wasBusy.current = true;
     if (!drawing.ready) return;
@@ -1655,7 +1656,7 @@ export default function App() {
           />
           {showLocalBar && (
             <div className="px-6 pt-3 shrink-0 bg-gray-950/80">
-              <LocalSetupBar drawing={drawing} setup={setup} onHide={() => setLocalBarHidden(true)} />
+              <LocalSetupBar drawing={faster ?? drawing} setup={setup} onHide={() => setLocalBarHidden(true)} />
             </div>
           )}
           <ShotInput

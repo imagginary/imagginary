@@ -49,6 +49,10 @@ export interface LocalSetupState {
   error: string | null;
   /** Missing parts are being downloaded, or were when it failed. */
   download: boolean;
+  /** This computer has a graphics card the engine can use, for which there is more to download. */
+  card: boolean;
+  /** The part for the graphics card, for an engine that was installed without it. */
+  faster: 'loading' | 'ready' | null;
 }
 
 export interface ElectronAPI {

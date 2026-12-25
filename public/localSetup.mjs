@@ -33,6 +33,19 @@ const READER_MODELS = ['qwen2.5:3b', 'qwen2.5:1.5b'];
 // Pinned ComfyUI release — update this when testing against a newer version.
 // Using a tag prevents a master-HEAD breakage from silently affecting new installs.
 const ENGINE_VERSION = '0.3.12';
+/**
+ * ComfyUI names its Python packages without versions, so a new release of one of them can break a new
+ * installation: in December 2026 `requests` was no longer among them. Everybody gets the packages as they
+ * were on the day this was tested. After a change, run scripts/check-engine.mjs.
+ */
+const PACKAGES_FROM = '2026-12-25T00:00:00Z';
+const MORE_PACKAGES = ['requests'];
+/**
+ * What pip finds by itself for Windows draws on the processor only, many times slower than an NVIDIA card.
+ * PyTorch has its own files for the cards. 2.11 is the last version with files for all of them.
+ */
+const CARD_URL = 'https://download.pytorch.org/whl';
+const CARD_PARTS = ['torch-2.11.0', 'torchvision-0.26.0', 'torchaudio-2.11.0'];
 /** Lies in the ComfyUI folder until everything in it is installed. */
 const UNFINISHED = '.imagginary-unfinished';
 
@@ -73,7 +86,8 @@ export async function streamDownload(url, destPath, onProgress = () => {}, { sig
 
   const get = (u, hops = 0) => new Promise((resolve, reject) => {
     if (hops > 5) return reject(new Error('Too many redirects'));
-    const req = (u.startsWith('https') ? https : http).get(u, { signal, headers: have ? { Range: `bytes=${have}-` } : {} }, (res) => {
+    // Node's shared agent gives up after 5 seconds without a connection, which is too soon for a weak one.
+    const req = (u.startsWith('https') ? https : http).get(u, { signal, agent: false, headers: have ? { Range: `bytes=${have}-` } : {} }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         return resolve(get(new URL(res.headers.location, u).href, hops + 1));
@@ -142,6 +156,48 @@ function pythonCandidates(home) {
       ];
 }
 
+/**
+ * Reads "compute capability, driver" of each card, as nvidia-smi writes it, and names the files that fit:
+ * cu128 from the GTX 16 and RTX 20 series on (7.5), cu126 back to the GTX 750 (5.0). Older drivers run neither.
+ */
+export function cardBuild(text) {
+  const cards = text.split('\n').map((l) => l.split(',').map(parseFloat)).filter(([compute, driver]) => compute >= 5 && driver >= 528);
+  if (!cards.length) return null;
+  return Math.max(...cards.map(([compute]) => compute)) >= 7.5 ? 'cu128' : 'cu126';
+}
+
+async function nvidiaCard() {
+  if (process.platform === 'darwin' || process.arch !== 'x64') return null;
+  const ask = (command) => new Promise((resolve) => execFile(command, ['--query-gpu=compute_cap,driver_version', '--format=csv,noheader'],
+    { timeout: 15_000, windowsHide: true }, (err, out) => resolve(err ? '' : out)));
+  return cardBuild(await ask('nvidia-smi') || (WIN ? await ask(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'nvidia-smi.exe')) : ''));
+}
+
+/** Whether the engine in this folder has only the parts that draw on the processor. */
+function withoutCard(dir) {
+  const lib = path.join(dir, 'venv', WIN ? 'Lib' : 'lib');
+  try {
+    const roots = WIN ? [lib] : fs.readdirSync(lib).map((d) => path.join(lib, d));
+    return roots.some((r) => {
+      const file = path.join(r, 'site-packages', 'torch', 'version.py');
+      return fs.existsSync(file) && /^cuda\b.*=\s*None/m.test(fs.readFileSync(file, 'utf8'));
+    });
+  } catch { return false; }
+}
+
+/**
+ * On a Mac, ComfyUI's own shortcut for attention runs out of number range: with PyTorch 2.8, which Apple's
+ * Python 3.9 gets, every picture was black, and with 2.11 some. It knows the remedy but uses it only up to macOS 15.2.
+ */
+const MAC_OPTIONS = process.platform === 'darwin' ? ['--force-upcast-attention'] : [];
+
+/** Prints True if a small calculation on the card comes out right, not only if there is a card. */
+const TRY_CARD = `import torch
+def ok(d):
+    try: return float((torch.ones(2, device=d) * 2).sum()) == 4.0
+    except Exception: return False
+print(ok("cuda") or (hasattr(torch, "xpu") and ok("xpu")))`;
+
 /** Moves the files of one folder into another, and leaves out those that are there already. */
 function moveFiles(from, to) {
   for (const entry of fs.existsSync(from) ? fs.readdirSync(from, { withFileTypes: true }) : []) {
@@ -173,6 +229,9 @@ class SetupError extends Error {}
  *   percent  of this part, or null when that is unknown
  *   error    why it failed, for the user
  *   download whether missing parts are being downloaded, or were when it failed
+ *   card     this computer has an NVIDIA card that the engine can use: more to download
+ *   faster   'loading' while the part for the card is downloaded for an engine that runs without it,
+ *            'ready' when it is there and used from the next start on, otherwise null
  */
 export function createLocalSetup({
   resourcesPath, onChange = () => {}, log = console.log,
@@ -180,6 +239,8 @@ export function createLocalSetup({
   ports = { reader: 11434, engine: 8188 },
   modelUrl = MODEL_URL,
   engineUrl = `https://github.com/comfyanonymous/ComfyUI/archive/refs/tags/v${ENGINE_VERSION}.${WIN ? 'zip' : 'tar.gz'}`,
+  cardUrl = CARD_URL,
+  graphicsCard = nvidiaCard,
   pythons = pythonCandidates(home),
   ollama = 'ollama',
   freeBytes = async () => { const s = await fs.promises.statfs(home); return s.bavail * s.bsize; },
@@ -189,8 +250,10 @@ export function createLocalSetup({
   const env = { ...process.env, PATH: PATHS, HOME: home, PIP_DISABLE_PIP_VERSION_CHECK: '1' };
   const reader = (p) => `http://127.0.0.1:${ports.reader}${p}`;
 
-  let state = { phase: 'off', part: null, step: 0, message: '', percent: null, error: null, download: false };
+  let state = { phase: 'off', part: null, step: 0, message: '', percent: null, error: null, download: false, card: false, faster: null };
   let current = null;          // { stopper, promise, download }
+  let faster = null;           // { stopper, promise }: getFaster
+  let card = null;             // the files that fit the card, see cardBuild
   let brokenEngine = null;     // a ComfyUI folder that would not start: installed again on the next try
   const services = { reader: null, engine: null };
 
@@ -210,6 +273,26 @@ export function createLocalSetup({
       throw new SetupError(`The next part needs about ${gb} GB of free space, and this computer has ${(free / GB).toFixed(1)} GB left. Free up some space and try again.`);
     }
   }
+
+  /**
+   * Repeats a download until it works. `progress` returns how far it got: as long as that grows it never gives up,
+   * and without any progress after six tries in about three minutes.
+   */
+  async function persist(what, signal, attempt, progress = () => 0) {
+    const pauses = [1, 3, 10, 20, 20];
+    for (let failed = 0, best = progress(); ;) {
+      try { return await attempt(); } catch (e) {
+        if (signal.aborted || e instanceof SetupError) throw e;
+        const now = progress();
+        if (now > best) { best = now; failed = 0; }
+        failed++;
+        log(`[setup] ${what}, failed ${failed} times: ${e.message}`);
+        if (failed > pauses.length) throw e;
+        await sleep(wait.retry * pauses[failed - 1], signal);
+      }
+    }
+  }
+  const sizeOf = (file) => { try { return fs.statSync(file).size; } catch { return 0; } };
 
   /** Runs a program to its end. Its output goes to the log. */
   function run(command, args, { cwd, signal, onLine = () => {} } = {}) {
@@ -255,7 +338,7 @@ export function createLocalSetup({
     } catch { return []; }
   }
 
-  async function pullReader(model, signal) {
+  async function pullReader(model, signal, onBytes) {
     const stalled = new AbortController();
     let timer;
     const alive = () => { clearTimeout(timer); timer = setTimeout(() => stalled.abort(new Error('nothing arrives any more')), wait.stall); };
@@ -273,7 +356,10 @@ export function createLocalSetup({
           const o = JSON.parse(line);
           if (o.error) throw new Error(o.error);
           // The model comes in several files; only the big one is worth showing.
-          if (o.total > 50e6) say(`Downloading the script reader: ${megabytes(o.completed ?? 0)} of ${megabytes(o.total)} MB`, Math.round(((o.completed ?? 0) / o.total) * 100));
+          if (o.total > 50e6) {
+            onBytes(o.completed ?? 0);
+            say(`Downloading the script reader: ${megabytes(o.completed ?? 0)} of ${megabytes(o.total)} MB`, Math.round(((o.completed ?? 0) / o.total) * 100));
+          }
         }
       }
     } finally { clearTimeout(timer); }
@@ -303,17 +389,15 @@ export function createLocalSetup({
 
     await needSpace(3);
     for (const model of READER_MODELS) {
-      for (let i = 0; i < 3; i++) {
-        say('Downloading the script reader');
-        try {
-          await pullReader(model, signal);
-          if ((await readerModels()).includes(model)) return true;
-        } catch (e) {
-          if (signal.aborted) throw e;
-          log(`[setup] ${model}, try ${i + 1}: ${e.message}`);
-        }
-        await sleep(wait.retry, signal);
-      }
+      let bytes = 0;
+      try {
+        await persist(model, signal, async () => {
+          say('Downloading the script reader');
+          await pullReader(model, signal, (n) => { bytes = Math.max(bytes, n); });
+          if (!(await readerModels()).includes(model)) throw new Error('it is not there after the download');
+        }, () => bytes);
+        return true;
+      } catch (e) { if (signal.aborted) throw e; }
     }
     throw new SetupError('The script reader could not be downloaded. Check your internet connection and try again.');
   }
@@ -353,7 +437,7 @@ export function createLocalSetup({
   async function unpackEngine(dir, signal) {
     const archive = path.join(temp, `comfyui-${ENGINE_VERSION}.${WIN ? 'zip' : 'tar.gz'}`);
     const unpacked = path.join(home, `ComfyUI-${ENGINE_VERSION}`);
-    await streamDownload(engineUrl, archive, (n) => say(`Downloading the drawing engine: ${megabytes(n)} MB`), { signal, stallMs: wait.stall });
+    await persist('the engine', signal, () => streamDownload(engineUrl, archive, (n) => say(`Downloading the drawing engine: ${megabytes(n)} MB`), { signal, stallMs: wait.stall }), () => sizeOf(`${archive}.download`));
     fs.rmSync(unpacked, { recursive: true, force: true });
     // PowerShell on Windows: zip support in its tar is unreliable across versions.
     if (WIN) await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${archive}' -DestinationPath '${home}' -Force`], { signal });
@@ -368,9 +452,40 @@ export function createLocalSetup({
     moveFiles(path.join(old, 'models'), path.join(dir, 'models'));
   }
 
+  const venvPython = (dir) => path.join(dir, 'venv', WIN ? 'Scripts' : 'bin', WIN ? 'python.exe' : 'python3');
+
+  // The part for the graphics card lies in the engine's folder until it is installed.
+  const isCardFile = (name) => /^torch.*\+cu\d+-.*\.whl$/.test(name);
+
+  /** Downloads the part for the graphics card. Returns false if there is none for this Python. */
+  async function getCardFiles(dir, inVenv, signal) {
+    const tag = await new Promise((resolve) => execFile(inVenv, ['-c', 'import sys; print("cp%d%d" % sys.version_info[:2])'], { timeout: 30_000, env }, (err, out) => resolve(err ? '' : out.trim())));
+    if (!/^cp31[0-4]$/.test(tag)) return false;
+    for (const part of CARD_PARTS) {
+      const name = `${part}+${card}-${tag}-${tag}-${WIN ? 'win_amd64' : 'manylinux_2_28_x86_64'}.whl`;
+      const file = path.join(dir, name);
+      if (fs.existsSync(file)) continue;
+      await persist(name, signal, () => streamDownload(`${cardUrl}/${card}/${encodeURIComponent(name)}`, file, (n, total) => say(
+        `Downloading the part for your graphics card: ${megabytes(n)}${total ? ` of ${megabytes(total)}` : ''} MB`, total ? Math.round((n / total) * 100) : null), { signal, stallMs: wait.stall }), () => sizeOf(`${file}.download`));
+    }
+    return true;
+  }
+
+  /** Installs that part, if all of it is there. The files are gone afterwards, also if one of them was damaged. */
+  async function useCardFiles(dir, inVenv, signal) {
+    const files = fs.readdirSync(dir).filter(isCardFile);
+    if (files.length !== CARD_PARTS.length) return;
+    say('Preparing the drawing engine for your graphics card');
+    try { await run(inVenv, ['-m', 'pip', 'install', '--no-index', '--no-deps', ...files.map((f) => `./${f}`)], { cwd: dir, signal }); } catch (e) {
+      if (!signal.aborted) for (const f of files) fs.rmSync(path.join(dir, f), { force: true });
+      throw e;
+    }
+    for (const f of files) fs.rmSync(path.join(dir, f), { force: true });
+  }
+
   async function installEngine(dir, signal) {
     say('Installing the drawing engine');
-    await needSpace(4);
+    await needSpace(card ? 9 : 4);
     const python = await firstWorking(pythons) ?? (WIN ? await windowsPython(signal) : null);
     if (!python) {
       throw new SetupError(process.platform === 'darwin'
@@ -382,16 +497,28 @@ export function createLocalSetup({
 
     // Its own Python environment, so nothing else on this computer changes.
     const venv = path.join(dir, 'venv');
-    const inVenv = path.join(venv, WIN ? 'Scripts' : 'bin', WIN ? 'python.exe' : 'python3');
+    const inVenv = venvPython(dir);
     if (!await works(inVenv)) await run(python, ['-m', WIN && python.includes('Imagginary') ? 'virtualenv' : 'venv', venv], { signal });
-    await run(inVenv, ['-m', 'pip', 'install', '-r', 'requirements.txt'], {
+    let dated = true;
+    const pip = (...args) => run(inVenv, ['-m', 'pip', 'install', '--retries', '10', '--timeout', '60', ...args], {
       cwd: dir, signal,
       onLine: (line) => {
         const name = line.match(/^(?:Collecting|Downloading) ([A-Za-z0-9_.]+?)(?:[-=<>! ]|$)/)?.[1];
         if (name) say(`Installing the drawing engine: ${name}`);
         else if (/^Installing collected/.test(line)) say('Installing the drawing engine: almost done');
+        else if (/no such option|upload.?time/i.test(line)) dated = false;
       },
     });
+    const packages = ['-r', 'requirements.txt', ...MORE_PACKAGES];
+    // Choosing packages by date needs pip 26, which an old Python does not get: then the newest ones have to do.
+    await pip('--upgrade', 'pip>=26').catch((e) => { if (signal.aborted) throw e; });
+    // First, so that pip keeps it and only adds what it needs.
+    if (card && await getCardFiles(dir, inVenv, signal)) await persist('the part for the card', signal, async () => {
+      await getCardFiles(dir, inVenv, signal);
+      await useCardFiles(dir, inVenv, signal);
+    });
+    // What is downloaded completely is not fetched again at the next try.
+    await persist('its packages', signal, () => pip(...(dated ? ['--uploaded-prior-to', PACKAGES_FROM] : []), ...packages));
     fs.rmSync(path.join(dir, UNFINISHED), { force: true });
   }
 
@@ -400,6 +527,11 @@ export function createLocalSetup({
 
     let dir = findComfyUIPath(home);
     const own = path.join(home, 'ComfyUI');
+    let fresh = false;
+    if (download) {
+      card = await graphicsCard();
+      change({ card: !!card });
+    }
     const unfinished = dir && fs.existsSync(path.join(dir, UNFINISHED));
     if (!dir || unfinished || (download && brokenEngine === own && dir === own)) {
       if (!download) return false;
@@ -410,22 +542,28 @@ export function createLocalSetup({
         throw new SetupError('The drawing engine could not be installed. Check your internet connection and try again.');
       }
       brokenEngine = null;
+      fresh = true;
+    } else if (dir === own) {
+      // Downloaded by getFaster. Without it the engine draws as before.
+      await useCardFiles(own, venvPython(own), signal).catch((e) => { if (signal.aborted) throw e; log(`[setup] the part for the card was not installed: ${e.message}`); });
     }
 
     say('Starting the drawing engine');
-    const python = await firstWorking([path.join(dir, 'venv', WIN ? 'Scripts' : 'bin', WIN ? 'python.exe' : 'python3'), path.join(dir, 'venv', 'bin', 'python'), ...pythons]);
+    const python = await firstWorking([venvPython(dir), path.join(dir, 'venv', 'bin', 'python'), ...pythons]);
     if (!python) throw new SetupError('The drawing engine needs Python, and it was not found. Press Try again to install it anew.');
-    // Without an NVIDIA card ComfyUI has to be told to use the processor. macOS and Linux find out themselves.
-    const cpu = WIN && !await new Promise((resolve) => {
-      execFile(python, ['-c', 'import torch; print(torch.cuda.is_available())'], { timeout: 60_000, env }, (err, out) => resolve(!err && out.trim() === 'True'));
+    // Without a graphics card it can use, ComfyUI has to be told to use the processor. Only on a Mac it finds out itself.
+    const cpu = process.platform !== 'darwin' && !await new Promise((resolve) => {
+      execFile(python, ['-c', TRY_CARD], { timeout: 180_000, env }, (err, out) => resolve(!err && out.trim() === 'True')); // the first time a virus scanner reads all of it
     });
+    if (process.platform !== 'darwin') log(`[setup] draws on ${cpu ? 'the processor' : 'the graphics card'}`);
     try {
-      await startService('engine', python, ['main.py', '--port', String(ports.engine), '--preview-method', 'none', '--listen', '127.0.0.1', ...(cpu ? ['--cpu'] : [])],
+      await startService('engine', python, ['main.py', '--port', String(ports.engine), '--preview-method', 'none', '--listen', '127.0.0.1', ...(cpu ? ['--cpu'] : []), ...MAC_OPTIONS],
         { cwd: dir, env }, '/system_stats', wait.engineStart, signal);
     } catch (e) {
       if (signal.aborted) throw e;
       brokenEngine = dir;
       log(`[setup] the engine did not start: ${e.message}`);
+      if (download && dir === own && !fresh) return setUpEngine({ download, signal }); // installs it anew, once
       throw new SetupError(dir === own
         ? 'The drawing engine did not start. Press Try again to repair it.'
         : `ComfyUI in ${dir} did not start. Start it yourself to see why, then press Try again.`);
@@ -474,21 +612,22 @@ export function createLocalSetup({
     const checking = `${file}.checking`; // the engine must not see it before it is complete
     // Continue what an older version of the app began.
     if (fs.existsSync(`${file}.download`) && !fs.existsSync(`${checking}.download`)) fs.renameSync(`${file}.download`, `${checking}.download`);
-    for (let i = 0; i < 3; i++) {
-      say('Downloading the drawing model');
-      try {
+    try {
+      await persist('the drawing model', signal, async () => {
+        say('Downloading the drawing model');
         await streamDownload(modelUrl, checking, (n, total) => say(
           `Downloading the drawing model: ${megabytes(n)}${total ? ` of ${megabytes(total)}` : ''} MB`, total ? Math.round((n / total) * 100) : null), { signal, stallMs: wait.stall });
-        if (isCompleteModel(checking)) { fs.renameSync(checking, file); return true; }
-        fs.rmSync(checking, { force: true });
-        throw new Error('the file is not a complete model');
-      } catch (e) {
-        if (signal.aborted) throw e;
-        log(`[setup] drawing model, try ${i + 1}: ${e.message}`);
-      }
-      await sleep(wait.retry, signal);
+        if (!isCompleteModel(checking)) {
+          fs.rmSync(checking, { force: true });
+          throw new Error('the file is not a complete model');
+        }
+      }, () => sizeOf(`${checking}.download`));
+    } catch (e) {
+      if (signal.aborted) throw e;
+      throw new SetupError('The drawing model could not be downloaded. Check your internet connection and try again. It continues where it stopped.');
     }
-    throw new SetupError('The drawing model could not be downloaded. Check your internet connection and try again. It continues where it stopped.');
+    fs.renameSync(checking, file);
+    return true;
   }
 
   // ── All three ──────────────────────────────────────────────────────────────
@@ -518,12 +657,37 @@ export function createLocalSetup({
     return state;
   }
 
+  async function loadCardFiles(signal) {
+    const own = path.join(home, 'ComfyUI');
+    if (findComfyUIPath(home) !== own || !withoutCard(own)) return;
+    card = await graphicsCard();
+    if (!card || (await freeBytes().catch(() => Infinity)) < 9 * GB || signal.aborted) return;
+    change({ card: true, faster: 'loading', message: '', percent: null });
+    let there = false;
+    try { there = await getCardFiles(own, venvPython(own), signal); } catch (e) { log(`[setup] the part for the card: ${e.message}`); }
+    change({ faster: there ? 'ready' : null, message: '', percent: null });
+  }
+
   const setup = {
     state: () => state,
 
+    /**
+     * For an engine that was installed without the part for the graphics card: downloads it while the
+     * engine goes on drawing. Windows cannot replace files that are in use, so the next start installs it.
+     */
+    getFaster() {
+      if (!current && !faster) {
+        const stopper = new AbortController();
+        const mine = { stopper };
+        faster = mine;
+        mine.promise = loadCardFiles(stopper.signal).finally(() => { if (faster === mine) faster = null; });
+      }
+      return faster?.promise;
+    },
+
     /** Starts what is installed. With `download` it also gets what is missing. */
     async start({ download = false } = {}) {
-      if (current && download && !current.download) await setup.stop();
+      if ((current && download && !current.download) || faster) await setup.stop();
       if (!current) {
         const stopper = new AbortController();
         const mine = { stopper, download };
@@ -535,14 +699,14 @@ export function createLocalSetup({
 
     /** Stops downloading and installing. Parts that run already keep running. */
     async stop() {
-      const running = current;
-      running?.stopper.abort(new Error('stopped'));
-      await running?.promise;
+      const running = [current, faster].filter(Boolean);
+      for (const r of running) r.stopper.abort(new Error('stopped'));
+      await Promise.all(running.map((r) => r.promise));
     },
 
     /** For when the app closes. */
     quit() {
-      current?.stopper.abort(new Error('the app closes'));
+      for (const r of [current, faster]) r?.stopper.abort(new Error('the app closes'));
       for (const p of Object.values(services)) p?.kill();
     },
   };
