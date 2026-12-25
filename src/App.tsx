@@ -61,14 +61,14 @@ import {
   StructuredPrompt,
 } from './types';
 import {
-  STYLE_CLASSIC_STORYBOARD,
+  STYLE_CINEMATIC_FILM,
   STYLE_VAULT,
 } from './data/StyleVault';
 import { getAspectRatio, safeGetAspectRatio, DEFAULT_ASPECT_RATIO_ID } from './data/AspectRatios';
 import { createEmptyPanel, isUntouchedPanel } from './utils/panels';
 import { earlierPanels } from './services/sameScene';
 
-const DEFAULT_STYLE: StyleProfile = STYLE_CLASSIC_STORYBOARD;
+const DEFAULT_STYLE: StyleProfile = STYLE_CINEMATIC_FILM;
 
 /** Patch a pre-Phase-8 StyleProfile that lacks id/negativePrompt/tier. */
 function migrateStyleProfile(style: Partial<StyleProfile> & { name: string; promptSuffix: string }): StyleProfile {
@@ -1509,6 +1509,8 @@ export default function App() {
         />
       )}
 
+      <UpdateBar beforeRestart={saveForRestart} />
+
       <div className="flex flex-1 min-h-0">
         {/* Left sidebar */}
         <div className="w-60 shrink-0 flex flex-col bg-gray-950 border-r border-gray-800 min-h-0">
@@ -1572,7 +1574,6 @@ export default function App() {
 
         {/* Center */}
         <div className="flex-1 flex flex-col min-h-0 min-w-0">
-          <UpdateBar beforeRestart={saveForRestart} />
           {isPro && serviceStatus.comfyui === 'connected' && !proModelInstalled && !modelMissing && !proBannerHidden && (
             <div className="mx-3 mt-2 shrink-0 bg-amber-900/30 border border-amber-700 rounded-lg p-3">
               <div className="flex items-center justify-between gap-3">

@@ -19,21 +19,20 @@ export default function UpdateBar({ beforeRestart }: { beforeRestart: () => Prom
   }
 
   return (
-    <div role="status" className="flex items-center gap-3 mx-3 mt-2 px-3 py-2 shrink-0 bg-gray-900 border border-imagginary-600/60 rounded-lg">
-      <ArrowUpCircle className="w-4 h-4 shrink-0 text-imagginary-400" />
-      <p className="flex-1 min-w-0 text-xs text-gray-200">
-        Update ready: version {version}.
-        <span className="text-gray-400"> Restart to install it, or it installs by itself when you quit.</span>
+    <div role="status" className="flex items-center gap-3 px-4 py-2.5 shrink-0 bg-imagginary-500 text-black">
+      <ArrowUpCircle className="w-5 h-5 shrink-0" />
+      <p className="flex-1 min-w-0 text-sm">
+        <strong className="font-semibold">Update ready: version {version}.</strong> Restart to install it, or it installs by itself when you quit.
       </p>
       <button
         onClick={restart}
         disabled={restarting}
-        className="text-xs px-3 py-1 rounded shrink-0 bg-imagginary-600 hover:bg-imagginary-500 disabled:opacity-50 text-black font-semibold transition-colors"
+        className="text-sm px-4 py-1.5 rounded shrink-0 bg-gray-950 hover:bg-gray-800 disabled:opacity-60 text-white font-semibold transition-colors"
       >
-        {restarting ? 'Restarting…' : 'Restart'}
+        {restarting ? 'Restarting…' : 'Restart now'}
       </button>
-      <button onClick={() => setVersion(null)} className="p-1 text-gray-500 hover:text-gray-300 shrink-0" title="Later" aria-label="Later">
-        <X className="w-3.5 h-3.5" />
+      <button onClick={() => setVersion(null)} className="p-1 text-black/60 hover:text-black shrink-0" title="Later" aria-label="Later">
+        <X className="w-4 h-4" />
       </button>
     </div>
   );

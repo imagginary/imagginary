@@ -6,7 +6,7 @@ import type { LocalSetupState } from '../types/electron';
 import LocalSetupBar from './LocalSetupBar';
 import { telemetryService } from '../services/TelemetryService';
 import {
-  STYLE_CLASSIC_STORYBOARD,
+  STYLE_CINEMATIC_FILM,
   STYLE_ANIMATION_KEYFRAME,
   STYLE_GRAPHIC_NOVEL,
   STYLE_GAME_PREVIS,
@@ -15,22 +15,22 @@ import {
 type ProjectType = 'film' | 'animation' | 'graphic-novel' | 'game';
 
 const PROJECT_TYPES: { type: ProjectType; emoji: string; label: string; subtitle: string }[] = [
-  { type: 'film',          emoji: '🎬', label: 'Film / Short',    subtitle: 'Feature, short film, or music video' },
-  { type: 'animation',     emoji: '✏️',  label: 'Animation',       subtitle: '2D, 3D, or motion comic' },
-  { type: 'graphic-novel', emoji: '📖', label: 'Graphic Novel',   subtitle: 'Comics, manga, or illustrated story' },
-  { type: 'game',          emoji: '🎮', label: 'Game / Previs',   subtitle: 'Cutscene, cinematic, or pitch' },
+  { type: 'film',          emoji: '🎬', label: 'Film / Short',    subtitle: 'Realistic frames in colour' },
+  { type: 'animation',     emoji: '✏️',  label: 'Animation',       subtitle: 'Clean lines and clear poses' },
+  { type: 'graphic-novel', emoji: '📖', label: 'Graphic Novel',   subtitle: 'Bold ink in black and white' },
+  { type: 'game',          emoji: '🎮', label: 'Game / Previs',   subtitle: 'Concept art for cutscenes' },
 ];
 
 // StyleVault is the single source of truth — no inline style data here.
 const STYLE_BY_PROJECT_TYPE: Record<ProjectType, StyleProfile> = {
-  'film':          STYLE_CLASSIC_STORYBOARD,
+  'film':          STYLE_CINEMATIC_FILM,
   'animation':     STYLE_ANIMATION_KEYFRAME,
   'graphic-novel': STYLE_GRAPHIC_NOVEL,
   'game':          STYLE_GAME_PREVIS,
 };
 
 const EXAMPLE_SHOTS: Record<ProjectType, string> = {
-  'film':          'A detective sits at a rain-soaked desk, cigarette smoke curling under a single lamp. Film noir. Low angle.',
+  'film':          'A detective sits at a desk by a rain-streaked window, smoke curling under a single lamp. Neon light from the street. Low angle.',
   'animation':     'A young wizard raises her staff, wind whipping her cloak. Dramatic low angle. Magic hour lighting.',
   'graphic-novel': 'Extreme close-up on weathered eyes scanning a crowded marketplace. Ink sketch. High contrast shadows.',
   'game':          'A soldier emerges from fog into a ruined city. Wide establishing shot. Overcast light. Cinematic.',
@@ -204,7 +204,7 @@ export default function WelcomeFlow({ drawing, setup, onRefreshServices, onCompl
             <div className="flex flex-col gap-4 flex-1">
               <div>
                 <h2 className="text-lg font-semibold text-gray-100">What are you making?</h2>
-                <p className="text-sm text-gray-500 mt-0.5">This sets the visual style for your storyboard.</p>
+                <p className="text-sm text-gray-500 mt-0.5">This sets the visual style. You can change it at any time.</p>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 {PROJECT_TYPES.map(({ type, emoji, label, subtitle }) => (

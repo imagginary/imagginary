@@ -11,6 +11,7 @@ import { MAX_REFERENCES } from '../../supabase/functions/_shared/pricing';
 import type { EarlierPanel } from './sameScene';
 import { getComfyUIUrl } from '../config/services';
 import { keepOutside, markRegion } from './regionEdit';
+import { toGrey, wantsGrey } from './blackAndWhite';
 import { shotText } from './shotText';
 import type { OwnSettings } from './shotText';
 
@@ -44,8 +45,9 @@ const ACTION_KEYWORDS = /stab|knife|gun|shoot|fight|punch|blood|attack|chase|str
 // SDXL model detection — used for resolution, sampler, and CFG settings
 const SDXL_MODEL = /realvisxl|xl|sdxl/i;
 
-function getNegativePrompt(checkpoint: string): string {
-  if (/realvisxl|absolutereality/i.test(checkpoint)) {
+/** What the picture must not look like. A style of film stills needs the opposite of a drawn one. */
+function getNegativePrompt(checkpoint: string, styleWords = ''): string {
+  if (/realvisxl|absolutereality/i.test(checkpoint) || /\bfilm still\b/i.test(styleWords)) {
     return 'blurry, low quality, watermark, deformed, extra limbs, text, cartoon, anime, painting';
   }
   return 'blurry, low quality, watermark, deformed, extra limbs, text, photorealistic, 3d render';
@@ -226,7 +228,7 @@ export class ComfyUIService {
 
     // Build negative prompt: base (model-aware) + style-specific terms
     const styleNegative = opts?.negativePromptSuffix ?? '';
-    const fullNegative = [getNegativePrompt(checkpoint), styleNegative]
+    const fullNegative = [getNegativePrompt(checkpoint, opts?.promptSuffix), styleNegative]
       .filter((s) => s.trim().length > 0)
       .join(', ');
 
@@ -480,7 +482,7 @@ export class ComfyUIService {
       }
       telemetryService.track('panel_generated_cloud', { characters: references.length > 0 });
       onProgress?.(100, 'Done');
-      return image;
+      return wantsGrey(styleWords) ? toGrey(image) : image;
     }, () => this.generateImageLocal(prompt, aspectRatio, onProgress, characterIds, style, shotAngle), onProgress);
   }
 
@@ -663,7 +665,7 @@ export class ComfyUIService {
     return {
       '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: checkpoint } },
       '2': { class_type: 'CLIPTextEncode', inputs: { text: positive, clip: ['1', 1] } },
-      '3': { class_type: 'CLIPTextEncode', inputs: { text: getNegativePrompt(checkpoint) + INPAINT_NEGATIVE_SUFFIX, clip: ['1', 1] } },
+      '3': { class_type: 'CLIPTextEncode', inputs: { text: getNegativePrompt(checkpoint, styleSuffix) + INPAINT_NEGATIVE_SUFFIX, clip: ['1', 1] } },
       '4': { class_type: 'LoadImage', inputs: { image: imageName } },
       '5': { class_type: 'LoadImage', inputs: { image: maskName } },
       '6': { class_type: 'ImageToMask', inputs: { image: ['5', 0], channel: 'red' } },

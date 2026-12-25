@@ -292,10 +292,11 @@ Return ONLY valid JSON, no explanation, no markdown:`;
 Analyse the script and identify the appropriate number of shots to fully visualise this scene.
 Use your judgement — a short scene needs 3-4 shots, a complex multi-beat scene may need up to 12.
 Never pad with unnecessary shots. Never truncate a scene that needs more coverage.
+Everything the script lets us see is in at least one shot, at its moment in the story: if it says that a train is leaving, one shot shows that train as it leaves.
 
 Return a JSON object with three keys: "characters", saying once how each person looks, "places", saying once how each place looks, and "shots", holding the shots in story order:
 { "characters": { "name": "age, build, hair, clothes and marks — see rule below" },
-  "places": { "short name": "the room or landscape — see rule below" },
+  "places": { "short name": "the room or landscape, and if it has a clock, the time on it — see rule below" },
   "shots": [
   {
     "order": 1,
@@ -318,11 +319,13 @@ Name characters by their name. How they and the place look in general stands und
 Describe one single moment, and only what can be seen. No dialogue, sounds, thoughts or camera moves.
 Say what has changed by then and can be seen: a door that opened in an earlier shot is still open.
 Say what people hold or carry at this moment, and what has become of it when they no longer do: on the table, in a pocket, on their head.
+Before you write the shots, decide for each such thing one side of the person, their right or their left. It is in that hand, and once put down it stands on that same side, in every shot until the script moves it. Then write where that is in the picture. Someone who faces us has their right side on the left of the picture; someone seen from behind has it on the right. For example an umbrella in her right hand: "she faces us, the umbrella in her right hand, on the left of the picture".
+When nobody else is there, say so in every shot, for example "the platform is empty apart from Leo".
 
 RULE — ONE LOOK FOR THE WHOLE SCRIPT:
 Every shot is drawn separately, so the artist needs the same facts each time. Everything the script says about how people and places look goes in. What it leaves open, you decide once: ordinary, fitting the story, and exact enough to draw twice.
 A person: age, build, hair, and their clothes from top to bottom with colours, without prints or lettering. Only what stays the same in every shot: never what they hold, carry or do, or how they feel. For example "woman of about 30, slim, dark hair in a loose bun, plain grey T-shirt, black pyjama trousers, barefoot".
-A place: one or two sentences on the kind of room, its main furniture, where its doors and windows are and where they lead, and where the light comes from. Say what is on the left and what is on the right for someone who looks into it, for example "narrow old kitchen seen from the hall: fridge on the right, counter and sink under a window on the left, wooden back door to the garden at the far end". A large thing that stands there during the scene, such as a parked motorbike, belongs to it too. Nothing that changes during the scene.
+A place: one or two sentences on the kind of room, its main furniture, where its doors and windows are and where they lead, and where the light comes from. Say what is on the left and what is on the right for someone who looks into it, for example "narrow old kitchen seen from the hall: fridge on the right, counter and sink under a window on the left, wooden back door to the garden at the far end". A large thing that stands there during the scene, such as a parked motorbike, belongs to it too. Nothing that changes during the scene. A clock always comes with the time it shows during the scene, for example "a clock that shows almost midnight": without it the artist draws any time. Name the country or city only if the script does.
 If someone looks clearly different later on (years older, other clothes), give them a second entry such as "Anna (older)" and use that name in those shots.
 
 RULE — CAMERA:

@@ -231,7 +231,7 @@ export const FILM_DICTIONARY: FilmTerm[] = [
     term: 'film noir lighting',
     aliases: ['noir', 'high contrast shadows', 'hard shadows'],
     category: 'lighting',
-    promptTranslation: 'film noir lighting, harsh shadows, venetian blind shadows, high contrast black and white',
+    promptTranslation: 'film noir lighting, harsh shadows, venetian blind shadows, high contrast',
     description: 'High-contrast hard lighting with deep shadows, associated with noir genre',
   },
   {
