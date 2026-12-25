@@ -19,6 +19,20 @@ export const STYLE_CHANGE_WARNING =
 
 // ── Community styles ──────────────────────────────────────────────────────────
 
+/** What a new project starts with. */
+export const STYLE_CINEMATIC_FILM: StyleProfile = {
+  id: 'cinematic-film',
+  name: 'Cinematic Film',
+  description: 'Realistic frames in colour, like stills from the finished film',
+  loraName: null,
+  promptSuffix:
+    'realistic colour film still, live-action cinematography, real people and places, natural skin and fabrics, motivated lighting, rich natural colours, fine film grain',
+  negativePrompt:
+    'black and white, monochrome, drawing, sketch, illustration',
+  tier: 'community',
+  previewImageUrl: null,
+};
+
 export const STYLE_CLASSIC_STORYBOARD: StyleProfile = {
   id: 'classic-storyboard',
   name: 'Classic Storyboard',
@@ -127,6 +141,7 @@ export const STYLE_COMIC_BOOK_BOLD: StyleProfile = {
 // ── Full vault array ──────────────────────────────────────────────────────────
 
 export const STYLE_VAULT: StyleProfile[] = [
+  STYLE_CINEMATIC_FILM,
   STYLE_CLASSIC_STORYBOARD,
   STYLE_FILM_NOIR,
   STYLE_ANIMATION_KEYFRAME,

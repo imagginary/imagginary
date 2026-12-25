@@ -7,7 +7,7 @@
 const GROW = 0.012;
 const SOFT = 0.006;
 
-function load(dataUrl: string): Promise<HTMLImageElement> {
+export function load(dataUrl: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
@@ -16,7 +16,7 @@ function load(dataUrl: string): Promise<HTMLImageElement> {
   });
 }
 
-function sheet(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+export function sheet(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;

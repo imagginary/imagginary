@@ -76,7 +76,7 @@ test('a panel in a trained style uses the style model', async () => {
 test('a picture is one clean scene, not a storyboard sheet with captions', async () => {
   const styles = readFileSync(new URL('../src/data/StyleVault.ts', import.meta.url), 'utf8');
   const suffixes = [...styles.matchAll(/promptSuffix:\s*'([^']+)'/g)].map((m) => m[1]);
-  assert.equal(suffixes.length, 8);
+  assert.equal(suffixes.length, 9);
   for (const style of suffixes) {
     const words = 'A storyboard artist pins a panel to the wall, at night';
     // The new app ends the user's words with a sentence; versions up to 1.0.97 send one comma list.
@@ -95,6 +95,23 @@ test('a picture is one clean scene, not a storyboard sheet with captions', async
   await b.call('submit', 'PRO', { feature: 'panel', params: { ...PARAMS.panel, prompt: 'Dutch angle. A nurse runs' } });
   assert.match([...b.provider.jobs.values()][0].input.prompt, /^Tilted camera angle\. A nurse runs\./i); // the word "Dutch" gave Dutch signs
   assert.equal(withoutSheetWords('a hat, ink sketch, professional storyboard, bold lines, film storyboard panel'), 'a hat, ink sketch, bold lines');
+});
+
+test('only the style makes a picture black and white', async () => {
+  const draw = async (prompt) => { const b = backend(); await b.call('submit', 'PRO', { feature: 'panel', params: { ...PARAMS.panel, prompt } }); return [...b.provider.jobs.values()][0].input.prompt; };
+  const grey = /The whole picture is black, white and grey only/;
+  assert.doesNotMatch(await draw('A black and white cat on a red sofa. Style: realistic colour film still.'), grey);
+  assert.match(await draw('A red suitcase. Style: ink sketch, black and white.'), grey);
+  assert.match(await draw('(a red suitcase:1.4), ink sketch, black and white'), grey); // versions up to 1.0.97
+});
+
+test('new projects start in colour', () => {
+  const read = (file) => readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
+  const style = read('App.tsx').match(/DEFAULT_STYLE: StyleProfile = (\w+);/)[1];
+  assert.match(read('components/WelcomeFlow.tsx'), new RegExp(`'film':\\s+${style},`));
+  const words = read('data/StyleVault.ts').split(`const ${style}:`)[1].match(/promptSuffix:\s*'([^']+)'/)[1];
+  assert.match(words, /colour/);
+  assert.doesNotMatch(words, /black and white/);
 });
 
 test('characters in a trained style are redrawn on top of the finished drawing', async () => {

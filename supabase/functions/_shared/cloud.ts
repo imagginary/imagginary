@@ -79,9 +79,10 @@ export function withoutSheetWords(prompt: string): string {
 export function scenePrompt(prompt: string): string {
   // "Dutch angle" once gave a hospital with Dutch signs.
   const scene = withoutSheetWords(prompt).replace(/\bdutch (angle|tilt|shot)/gi, 'tilted camera $1');
-  // "Navy blue sweatshirt" once turned an ink drawing blue.
-  const grey = /\bblack[- ]and[- ]white\b/i.test(scene) ? ' The whole picture is black, white and grey only: a colour named above just says how light or dark that thing is.' : '';
-  return `${scene}${/[.!?]["'”’]?$/.test(scene) ? '' : '.'}${grey} Fill the whole image with this one scene, edge to edge. Do not add captions, titles, panel numbers, notes, arrows, frame borders or signatures. Lettering may appear only on things in the scene, such as signs, in the language of this description unless the setting calls for another.`;
+  // "Navy blue sweatshirt" once turned an ink drawing blue. Only the style decides this: a black and white cat can be in a colour film.
+  const style = scene.slice(Math.max(0, scene.lastIndexOf('Style:')));
+  const grey = /\bblack[- ]and[- ]white\b/i.test(style) ? ' The whole picture is black, white and grey only: a colour named above just says how light or dark that thing is.' : '';
+  return `${scene}${/[.!?]["'”’]?$/.test(scene) ? '' : '.'}${grey} Fill the whole image with this one scene: it runs off all four edges, and no blank paper shows around it. Do not add captions, titles, panel numbers, notes, arrows, frame borders or signatures. Show only the people the description speaks of; in a place it calls empty or deserted there is nobody else, not even far away. Unless described otherwise, everyone has a complete, natural body: both arms and both legs, down to the hands and feet wherever these are in the picture. Things on the ground stand clear of people's feet. Lettering may appear only on things in the scene, such as signs. It is in the language of this description, unless that names a country or city where people write another.`;
 }
 
 // ── Accounts ────────────────────────────────────────────────────────────────
@@ -183,11 +184,12 @@ function nextPanelPrompt(refs: number, samePlace: boolean[], words: string): str
   const all = samePlace.map((_, i) => refs + i + 1), here = all.filter((_, i) => samePlace[i]), elsewhere = all.filter((_, i) => !samePlace[i]);
   return [
     refs ? `In ${images(Array.from({ length: refs }, (_, i) => i + 1))} you see reference pictures of characters. Keep their face, hair, build and clothing, but take neither colours nor drawing style from there.` : '',
-    `In ${images(all)} you see ${all.length > 1 ? 'finished panels' : 'a finished panel'} of a film storyboard. Draw the next panel of the same film: a new picture from its own camera position, not a copy of their framing, poses or expressions.`,
+    `In ${images(all)} you see ${all.length > 1 ? 'finished panels' : 'a finished panel'} of a film. Make the next panel of the same film: a new picture from its own camera position, not a copy of their framing, poses or expressions.`,
     'People who appear again look exactly the same: same face, same hair, same build, and the same clothes down to colour, collar and sleeves.',
     here.length ? `The place is the one in ${images(here)}: keep its furniture, doors, windows, walls and light, and everything large that stands there. What is on the left stays on the left and what is on the right stays on the right, unless the description says that we look from the other side.` : '',
     elsewhere.length ? `What you see in ${images(elsewhere)} is a different place: take only the people from there, and the things they still have with them if the description names them.` : '',
-    'Keep the drawing style and tones of these panels. Where they differ from the following description, the description is right. Show only the people it names.',
+    'Things people have with them, such as a bag, keep their look, colour and size. They stay in the same hand, or on the same side of that person, unless the description says otherwise.',
+    'Keep the style and tones of these panels. Where they differ from the following description, the description is right.',
     `The new panel: ${words}`,
   ].filter(Boolean).join(' ');
 }

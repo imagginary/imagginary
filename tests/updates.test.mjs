@@ -56,7 +56,7 @@ test('a release that installed apps could not update to is stopped', (t) => {
   t.after(() => fs.rmSync(dir, { recursive: true }));
   const list = (name, version, files) => fs.writeFileSync(path.join(dir, name), [`version: ${version}`, 'files:',
     ...files.map((f) => `  - url: ${f}\n    sha512: ${createHash('sha512').update(f).digest('base64')}\n    size: ${f.length}`), `path: ${files[0]}`].join('\n'));
-  for (const f of ['App.exe', 'App.zip', 'App.dmg', 'App.AppImage']) fs.writeFileSync(path.join(dir, f), f);
+  for (const f of ['App.exe', 'App.exe.blockmap', 'App.zip', 'App.zip.blockmap', 'App.dmg', 'App.AppImage']) fs.writeFileSync(path.join(dir, f), f);
   list('latest.yml', '1.1.0', ['App.exe']);
   list('latest-mac.yml', '1.1.0', ['App.zip', 'App.dmg']);
   list('latest-linux.yml', '1.1.0', ['App.AppImage']);
@@ -64,6 +64,9 @@ test('a release that installed apps could not update to is stopped', (t) => {
 
   // What went wrong with 1.0.97
   assert.match(releaseProblems(dir, '1.1.1').join(), /latest\.yml says version 1\.1\.0, not 1\.1\.1/);
+  fs.rmSync(path.join(dir, 'App.exe.blockmap'));
+  assert.deepEqual(releaseProblems(dir, '1.1.0'), ['App.exe.blockmap is missing, so every update would download the whole app']);
+  fs.writeFileSync(path.join(dir, 'App.exe.blockmap'), 'map');
   fs.rmSync(path.join(dir, 'App.zip'));
   assert.deepEqual(releaseProblems(dir, '1.1.0'), ['App.zip is missing, but latest-mac.yml names it']);
   list('latest-mac.yml', '1.1.0', ['App.dmg']);
