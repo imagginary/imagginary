@@ -417,6 +417,8 @@ export class ComfyUIService {
    */
   private async cloudOrLocal(cost: number, cloud: () => Promise<string>, local: () => Promise<string>, onProgress?: ProgressFn): Promise<string> {
     if (!licenseService.isPro()) return local();
+    // Bought or renewed credits may not have arrived here yet, so ask before saying no.
+    if (!licenseService.hasCredits(cost)) await licenseService.refreshCredits();
     let reason = `You need ${cost} credit${cost === 1 ? '' : 's'} for this and have ${licenseService.getRemainingCredits()}.`;
     if (licenseService.hasCredits(cost)) {
       try {

@@ -66,6 +66,7 @@ import {
 } from './data/StyleVault';
 import { getAspectRatio, safeGetAspectRatio, DEFAULT_ASPECT_RATIO_ID } from './data/AspectRatios';
 import UnsavedDialog from './components/UnsavedDialog';
+import { outOfCredits } from './data/ContentRules';
 import { createEmptyPanel, isUntouchedPanel } from './utils/panels';
 import { earlierPanels } from './services/sameScene';
 
@@ -264,6 +265,7 @@ export default function App() {
   function showFailure(panelId: string, message: string, err: unknown) {
     if (isCanceled(err)) { setProgress(null); return; }
     setProgress({ panelId, status: 'error', progress: 0, message, error: err instanceof Error ? err.message : 'Unknown error' });
+    if (outOfCredits(err instanceof Error ? err.message : null)) void licenseService.refreshCredits();
   }
 
   // ── Hardware speed estimate (for slow-machine hint in ShotInput) ──────────────
@@ -1602,6 +1604,7 @@ export default function App() {
             setCustomStylesLoaded((prev) => !prev);
             if (style.trainingStatus === 'training') followTraining(style);
           }}
+          onUse={(style) => setProject((prev) => ({ ...prev, style, updatedAt: Date.now() }))}
         />
       )}
 
@@ -1733,6 +1736,7 @@ export default function App() {
             onClearError={() => setProgress(null)}
             onCancel={isPoseGenerating ? handleCancelPose : stopJobs}
             onOpenSettings={() => setShowSettings(true)}
+            onBuyCredits={() => setShowActivateLicense(true)}
             onOpenRules={() => setShowRules(true)}
             comfyuiConnected={serviceStatus.comfyui === 'connected'}
             wanModelAvailable={wanModelAvailable}
@@ -1863,7 +1867,7 @@ export default function App() {
 
       {isPro && !showWelcome && <AgeDialog />}
       {askUnsaved && <UnsavedDialog onAnswer={askUnsaved} />}
-      <LocalQuestionDialog onOpenRules={() => setShowRules(true)} />
+      <LocalQuestionDialog onOpenRules={() => setShowRules(true)} onBuyCredits={() => setShowActivateLicense(true)} />
       {showRules && <ContentRulesModal onClose={() => setShowRules(false)} />}
       {showPrivacy && <PrivacyModal onClose={() => setShowPrivacy(false)} />}
 
@@ -1876,14 +1880,14 @@ export default function App() {
 
       {/* First cloud generation toast — auto-dismisses after 4s */}
       {cloudToast && (
-        <div className="fixed bottom-4 right-4 bg-gray-900/95 border border-amber-700/60 text-amber-300 text-xs px-4 py-2 rounded-lg z-50 max-w-sm">
+        <div className="pointer-events-none fixed bottom-4 right-4 bg-gray-900/95 border border-amber-700/60 text-amber-300 text-xs px-4 py-2 rounded-lg z-50 max-w-sm">
           {cloudToast}
         </div>
       )}
 
       {/* Export error toast — auto-dismisses after 5s */}
       {exportError && (
-        <div className="fixed bottom-4 right-4 bg-red-900/90 border border-red-700 text-red-200 text-xs px-4 py-2 rounded-lg z-50 max-w-sm">
+        <div className="pointer-events-none fixed bottom-4 right-4 bg-red-900/90 border border-red-700 text-red-200 text-xs px-4 py-2 rounded-lg z-50 max-w-sm">
           {exportError}
         </div>
       )}

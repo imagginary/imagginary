@@ -378,7 +378,7 @@ export default function TitleBar({
             onClick={onExportMotionComic}
             disabled={isExportingMotionComic || !hasMotionClips}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs bg-purple-700 hover:bg-purple-600 text-white font-semibold transition-colors disabled:opacity-40"
-            title={!hasMotionClips ? 'Animate panels first' : 'Export Motion Comic (Phase 6D)'}
+            title={!hasMotionClips ? 'Animate panels first' : 'Export Motion Comic as MP4'}
           >
             {isExportingMotionComic ? (
               <>

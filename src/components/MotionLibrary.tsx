@@ -393,7 +393,7 @@ export default function MotionLibrary({
             {/* Category pills */}
             <div className="px-4 py-2 border-b border-gray-800 shrink-0 overflow-x-auto">
               <div className="flex gap-1.5 min-w-max">
-                {ALL_CATEGORIES.map((cat) => (
+                {ALL_CATEGORIES.filter(({ id }) => id === 'all' || clips.some((c) => c.category === id)).map((cat) => (
                   <button
                     key={cat.id}
                     onClick={() => setActiveCategory(cat.id)}

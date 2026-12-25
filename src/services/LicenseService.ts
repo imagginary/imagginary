@@ -5,6 +5,8 @@ import type { Feature, TopupPack } from '../../supabase/functions/_shared/pricin
 const VALIDATION_INTERVAL = 24 * 60 * 60 * 1000;
 const OFFLINE_GRACE = 7 * 24 * 60 * 60 * 1000;
 const DAY = 24 * 60 * 60 * 1000;
+/** Coming back to the app asks for the balance at most this often. */
+const BALANCE_INTERVAL = 15 * 1000;
 
 export type { Feature, TopupPack };
 export { creditCost, PLANS, ROLLOVER_MONTHS };
@@ -24,6 +26,7 @@ class LicenseService {
   private credits: Credits = NO_CREDITS;
   private loading: Promise<void> | null = null;
   private listeners = new Set<() => void>();
+  private askedAt = 0;
 
   load(): Promise<void> {
     this.loading ??= this.doLoad();
@@ -32,6 +35,10 @@ class LicenseService {
 
   private async doLoad(): Promise<void> {
     window.electronAPI?.onCreditsChanged?.((credits) => this.setCredits(credits));
+    // Credits are bought in the browser, so the balance may be new when the user comes back from there.
+    window.addEventListener('focus', () => {
+      if (this.license && Date.now() - this.askedAt > BALANCE_INTERVAL) void this.refreshCredits();
+    });
     try {
       this.license = (await window.electronAPI?.getLicense?.()) ?? null;
       this.notify();
@@ -59,6 +66,7 @@ class LicenseService {
 
   /** Asks the server for the balance. Offline, the last known one is used. */
   async refreshCredits(): Promise<void> {
+    this.askedAt = Date.now();
     try {
       const credits = await window.electronAPI?.getCredits?.();
       if (credits) this.setCredits(credits);

@@ -32,3 +32,12 @@ test('nothing is drawn on this computer without a yes', async () => {
   await again;
   stop();
 });
+
+test('both messages about missing credits offer to get more', async () => {
+  const text = readFileSync(new URL('../src/data/ContentRules.ts', import.meta.url), 'utf8');
+  const { outOfCredits } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(text))}`);
+  const server = readFileSync(new URL('../supabase/functions/_shared/cloud.ts', import.meta.url), 'utf8');
+  assert.match(server, /`This needs \$\{cost\} credit\$\{cost === 1 \? '' : 's'\} and you have /);
+  for (const m of ['This needs 1 credit and you have 0.', 'This needs 23 credits and you have 5.', 'You need 1 credit for this and have 0.', 'You need 40 credits for this and have 12.']) assert.ok(outOfCredits(m), m);
+  for (const m of ['This needs a Pro or Studio license', 'The cloud could not be reached.', null]) assert.ok(!outOfCredits(m));
+});

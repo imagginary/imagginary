@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { X, Loader2, CheckCircle, AlertCircle, Star, Zap, ExternalLink } from 'lucide-react';
 import { License } from '../types';
 import { licenseService, creditCost, PLANS, ROLLOVER_MONTHS } from '../services/LicenseService';
@@ -237,6 +237,7 @@ function ActivatedView({ license, onLicenseChange, onClose }: {
 
   const tier = license.tier === 'studio' ? 'studio' : 'pro';
   useCredits(); // redraw when the balance changes
+  useEffect(() => { void licenseService.refreshCredits(); }, []);
   const daysUntilNext = licenseService.getDaysUntilNextCredit();
   const monthlyPool = PLANS[tier].monthlyCredits;
 

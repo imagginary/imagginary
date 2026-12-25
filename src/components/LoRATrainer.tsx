@@ -8,6 +8,7 @@ import { useCredits } from '../hooks/useCredits';
 interface LoRATrainerProps {
   onClose: () => void;
   onStyleCreated: (style: StyleProfile) => void;
+  onUse: (style: StyleProfile) => void;
 }
 
 type Step = 'upload' | 'configure' | 'training' | 'complete';
@@ -42,7 +43,8 @@ export default function LoRATrainer(props: LoRATrainerProps) {
   );
 }
 
-function Trainer({ onClose, onStyleCreated }: LoRATrainerProps) {
+function Trainer({ onClose, onStyleCreated, onUse }: LoRATrainerProps) {
+  const [trained, setTrained] = useState<StyleProfile | null>(null);
   const [step, setStep] = useState<Step>('upload');
 
   // Upload step state
@@ -170,7 +172,7 @@ function Trainer({ onClose, onStyleCreated }: LoRATrainerProps) {
         setTrainingProgress(Math.min(95, 12 + minutes * 5));
       });
       onStyleCreated(pending);
-      await finished;
+      setTrained(await finished);
       setTrainingProgress(100);
       setStep('complete');
     } catch (err) {
@@ -466,10 +468,10 @@ function Trainer({ onClose, onStyleCreated }: LoRATrainerProps) {
             <h3 className="text-white font-semibold text-lg mb-2">"{styleName}" is ready</h3>
             <p className="text-gray-400 text-sm mb-6 max-w-xs">
               Your brand style has been trained and added to your Style Vault.
-              Select it in the style picker to use it on any panel.
+              You can switch styles at any time.
             </p>
             <button
-              onClick={onClose}
+              onClick={() => { if (trained) onUse(trained); onClose(); }}
               className="px-6 py-2 bg-violet-600 hover:bg-violet-500 text-white text-sm font-medium rounded-lg transition-colors"
             >
               Start using my style
