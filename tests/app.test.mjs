@@ -73,7 +73,7 @@ test('nothing is sent to the cloud before the user has confirmed that they are a
   t.after(server.close);
   let adult = false, asked = 0;
   const fetchFn = (url, init) => { asked++; return String(url).startsWith(server.url) ? fetch(url, init) : b.provider.fetch(url, init); };
-  const client = createCloudClient({ url: server.url, anonKey: 'anon', getLicenseKey: () => 'PRO', isAdult: () => adult, fetchFn, sleep: async () => {} });
+  const client = createCloudClient({ url: server.url, getLicenseKey: () => 'PRO', isAdult: () => adult, fetchFn, sleep: async () => {} });
   const tooYoung = (e) => e.code === 'age';
   await assert.rejects(client.run('panel', { prompt: 'a cat' }), tooYoung);
   await assert.rejects(client.upload(Buffer.from('abc'), 'image/png', 'x.png'), tooYoung);
@@ -98,7 +98,7 @@ test('a weak connection does not cost a finished picture', async (t) => {
     if (trouble === 'stops') return Promise.resolve(new Response(new ReadableStream({ start: (c) => c.enqueue(Buffer.from('P')) })));
     return b.provider.fetch(url, init);
   };
-  const client = createCloudClient({ url: server.url, anonKey: 'anon', getLicenseKey: () => 'PRO', fetchFn, sleep: async () => {}, quietMs: 30 });
+  const client = createCloudClient({ url: server.url, getLicenseKey: () => 'PRO', fetchFn, sleep: async () => {}, quietMs: 30 });
   const paid = () => PLANS.pro.monthlyCredits - b.db.accounts.get('PRO').subscription_credits;
   const seen = [];
   const draw = () => client.run('best_panel', { prompt: 'a cat' }, { onProgress: (_pct, msg) => seen.push(msg) });
@@ -136,7 +136,7 @@ test('the app gets its picture from the backend over HTTP, and reports problems 
   let balance = null;
   let key = 'PRO';
   const fetchFn = (url, init) => (String(url).startsWith(server.url) ? fetch(url, init) : b.provider.fetch(url, init));
-  const client = createCloudClient({ url: server.url, anonKey: 'anon', getLicenseKey: () => key, onBalance: (x) => { balance = x; }, fetchFn, sleep: async () => {} });
+  const client = createCloudClient({ url: server.url, getLicenseKey: () => key, onBalance: (x) => { balance = x; }, fetchFn, sleep: async () => {} });
 
   const seen = [];
   const picture = await client.run('panel', { prompt: 'a cat' }, { onProgress: (_pct, msg) => seen.push(msg) });
@@ -153,7 +153,7 @@ test('the app gets its picture from the backend over HTTP, and reports problems 
   assert.equal(b.db.accounts.get('PRO').subscription_credits, PLANS.pro.monthlyCredits - 1);
 
   // Cancel works at once, not at the next check
-  const slow = createCloudClient({ url: server.url, anonKey: 'anon', getLicenseKey: () => key, fetchFn, sleep: () => new Promise(() => {}) });
+  const slow = createCloudClient({ url: server.url, getLicenseKey: () => key, fetchFn, sleep: () => new Promise(() => {}) });
   const now = new AbortController();
   await assert.rejects(slow.run('motion', { prompt: 'x', image_url: url }, { signal: now.signal, onProgress: () => setTimeout(() => now.abort(), 10) }), (e) => e.code === 'canceled');
   assert.equal(b.db.accounts.get('PRO').subscription_credits, PLANS.pro.monthlyCredits - 1);

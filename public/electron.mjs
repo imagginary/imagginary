@@ -1409,8 +1409,7 @@ ipcMain.handle('validate-transfer-video', async (_event, filePath) => {
 
 // ── License / Dodo Payments ───────────────────────────────────────────────────
 
-const SUPABASE_URL      = _cfg('SUPABASE_URL');
-const SUPABASE_ANON_KEY = _cfg('SUPABASE_ANON_KEY');
+const SUPABASE_URL = _cfg('SUPABASE_URL');
 
 function getLicensePath() {
   return path.join(app.getPath('userData'), 'imagginary-license.json');
@@ -1465,7 +1464,6 @@ const store = new ElectronStore();
 
 const cloud = createCloudClient({
   url: SUPABASE_URL,
-  anonKey: SUPABASE_ANON_KEY,
   getLicenseKey: () => readLicense()?.key ?? null,
   isAdult: () => !!store.get('adultConfirmedAt'),
   // Chromium's network stack: follows the system proxy and certificate settings.

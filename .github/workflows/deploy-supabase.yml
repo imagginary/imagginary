@@ -29,20 +29,6 @@ jobs:
       - name: Test the server code
         run: npm ci --ignore-scripts && npm test
 
-      - name: Check that the database is ready
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: |
-          answer=$(curl -s "$SUPABASE_URL/rest/v1/generations?limit=0" -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $SUPABASE_ANON_KEY")
-          echo "$answer"
-          # 42501 means "permission denied": the table is there, and closed to the app's public key as it should be.
-          # A missing table or a wrong key gives another answer.
-          case "$answer" in
-            *'"42501"'*) ;;
-            *) echo "::error::Run supabase/migrations/002_accounts_and_generations.sql first (or check SUPABASE_URL and SUPABASE_ANON_KEY)"; exit 1 ;;
-          esac
-
       - uses: supabase/setup-cli@v1
         with:
           version: 3.8.0 # fixed, so that a new version cannot change how this job works
@@ -72,8 +58,24 @@ jobs:
           done
           supabase secrets set "${args[@]}" --remote="$PROJECT_REF" --yes
 
-      - name: Deploy Edge Functions
+      # All functions reach the database in the same way. So the least important one goes first and is asked about
+      # a license that does not exist: it has to look in the database before it can say no. If the tables are
+      # missing or the key is wrong, the job stops here, and the functions the customers use stay as they were.
+      - name: Try the update on one function
         run: |
-          for name in cloud dodo-webhook submit-generation deduct-credits get-balance provision-user; do
+          supabase functions deploy get-balance --remote="$PROJECT_REF" --no-verify-jwt --yes
+          for i in 1 2 3 4 5 6; do
+            sleep 10
+            answer=$(curl -s -i -m 20 -X POST "https://$PROJECT_REF.supabase.co/functions/v1/get-balance" \
+              -H 'Content-Type: application/json' -d '{"license_key":"deploy-check"}') || true
+            echo "$answer" | grep -iE '^x-database-key|"code"' || echo 'no answer'
+            if grep -qi '^x-database-key' <<< "$answer" && grep -q '"license_inactive"' <<< "$answer"; then exit 0; fi
+          done
+          echo "::error::The new version cannot read the database. Run the files in supabase/migrations, or check the keys (Settings > API Keys)."
+          exit 1
+
+      - name: Deploy the other Edge Functions
+        run: |
+          for name in cloud dodo-webhook submit-generation deduct-credits provision-user; do
             supabase functions deploy "$name" --remote="$PROJECT_REF" --no-verify-jwt --yes
           done

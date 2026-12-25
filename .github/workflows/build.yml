@@ -93,7 +93,6 @@ jobs:
           DODO_CUSTOMER_PORTAL_URL:        ${{ secrets.DODO_CUSTOMER_PORTAL_URL }}
           UMAMI_WEBSITE_ID:                ${{ secrets.UMAMI_WEBSITE_ID }}
           SUPABASE_URL:                    ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY:               ${{ secrets.SUPABASE_ANON_KEY }}
         run: node scripts/write-config.js
 
       - name: Build and package
@@ -198,7 +197,6 @@ jobs:
           DODO_CUSTOMER_PORTAL_URL:        ${{ secrets.DODO_CUSTOMER_PORTAL_URL }}
           UMAMI_WEBSITE_ID:                ${{ secrets.UMAMI_WEBSITE_ID }}
           SUPABASE_URL:                    ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY:               ${{ secrets.SUPABASE_ANON_KEY }}
         run: node scripts/write-config.js
 
       - name: Build and package
@@ -283,7 +281,6 @@ jobs:
           DODO_CUSTOMER_PORTAL_URL:        ${{ secrets.DODO_CUSTOMER_PORTAL_URL }}
           UMAMI_WEBSITE_ID:                ${{ secrets.UMAMI_WEBSITE_ID }}
           SUPABASE_URL:                    ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY:               ${{ secrets.SUPABASE_ANON_KEY }}
         run: node scripts/write-config.js
 
       - name: Build and package

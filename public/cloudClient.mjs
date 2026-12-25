@@ -25,11 +25,11 @@ const UPLOAD_TRIES = 3;
 const KEPT_MS = 12 * 3600_000;
 
 export function createCloudClient({
-  url, anonKey, getLicenseKey, isAdult = () => true, onBalance = () => {}, fetchFn = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), quietMs = 20_000,
+  url, getLicenseKey, isAdult = () => true, onBalance = () => {}, fetchFn = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), quietMs = 20_000,
 }) {
   /** One request to the backend. Throws CloudError with a message that can be shown as is. */
   async function call(action, body = {}, { timeoutMs = 60_000, licenseKey = getLicenseKey() } = {}) {
-    if (!url || !anonKey) throw new CloudError('not_configured', 'Cloud features are not set up in this build');
+    if (!url) throw new CloudError('not_configured', 'Cloud features are not set up in this build');
     if (!licenseKey) throw new CloudError('no_license', 'This needs a Pro or Studio license');
     if (!WITHOUT_AGE.has(action) && !isAdult()) throw new CloudError('age', 'The cloud is only for people who are 18 or older. If you are, restart the app and confirm it.');
     let res;
@@ -37,7 +37,8 @@ export function createCloudClient({
     try {
       res = await fetchFn(`${url}/functions/v1/cloud`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', apikey: anonKey, Authorization: `Bearer ${anonKey}` },
+        // No Supabase key: the server lets everyone in and checks the license. A wrong key would be turned away.
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...body, action, license_key: licenseKey }),
         signal: AbortSignal.timeout(timeoutMs),
       });
