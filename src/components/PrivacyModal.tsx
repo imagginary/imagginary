@@ -14,6 +14,11 @@ const COMPANIES = [
     keeps: 'We ask it to keep no history and to delete the files after one day. Makers of single models may keep records of their own. Styles you train stay there, so that you can use them again.',
   },
   {
+    name: 'OpenAI',
+    job: 'draws a panel when you choose Best quality. It gets the shot description and pictures through Fal.',
+    keeps: 'It says that it may keep a copy for up to 30 days, only to check for abuse, or longer where the law asks for it, and that it does not train its models with it.',
+  },
+  {
     name: 'Microsoft',
     job: 'speaks lines with the free online voices, on every plan.',
     keeps: 'It gets only those lines. How long it keeps them is up to Microsoft.',
@@ -43,7 +48,7 @@ export default function PrivacyModal({ onClose }: { onClose: () => void }) {
             </li>
           ))}
         </ul>
-        <p className="mt-2.5">Google and Fal are only used on Pro and Studio. On the free plan, scripts are read and pictures are drawn on your own computer.</p>
+        <p className="mt-2.5">Google, Fal and OpenAI are only used on Pro and Studio. On the free plan, scripts are read and pictures are drawn on your own computer.</p>
       </section>
 
       <p>

@@ -1516,5 +1516,195 @@
    "video",
    "expanded_prompt"
   ]
+ },
+ "openai/gpt-image-2.5/sunburst/edit": {
+  "required": [
+   "prompt",
+   "image_urls"
+  ],
+  "props": {
+   "image_size": {
+    "types": [
+     "ImageSize",
+     "string"
+    ],
+    "enum": [
+     "square_hd",
+     "square",
+     "portrait_4_3",
+     "portrait_16_9",
+     "landscape_4_3",
+     "landscape_16_9",
+     "auto"
+    ]
+   },
+   "output_compression": {
+    "types": [
+     "integer",
+     "null"
+    ],
+    "min": 0,
+    "max": 100
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "output_format": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "jpeg",
+     "png",
+     "webp"
+    ]
+   },
+   "quality": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ]
+   },
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "background": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "transparent",
+     "opaque"
+    ]
+   },
+   "num_images": {
+    "types": [
+     "integer"
+    ],
+    "min": 1,
+    "max": 10
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ],
+    "maxLength": 32000
+   },
+   "image_urls": {
+    "types": [
+     "array"
+    ]
+   },
+   "mask_url": {
+    "types": [
+     "string",
+     "null"
+    ]
+   }
+  },
+  "returns": [
+   "images"
+  ]
+ },
+ "openai/gpt-image-2.5/sunburst/text-to-image": {
+  "required": [
+   "prompt"
+  ],
+  "props": {
+   "image_size": {
+    "types": [
+     "ImageSize",
+     "string"
+    ],
+    "enum": [
+     "square_hd",
+     "square",
+     "portrait_4_3",
+     "portrait_16_9",
+     "landscape_4_3",
+     "landscape_16_9",
+     "auto"
+    ]
+   },
+   "output_compression": {
+    "types": [
+     "integer",
+     "null"
+    ],
+    "min": 0,
+    "max": 100
+   },
+   "enable_safety_checker": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "output_format": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "jpeg",
+     "png",
+     "webp"
+    ]
+   },
+   "quality": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ]
+   },
+   "sync_mode": {
+    "types": [
+     "boolean"
+    ]
+   },
+   "background": {
+    "types": [
+     "string"
+    ],
+    "enum": [
+     "auto",
+     "transparent",
+     "opaque"
+    ]
+   },
+   "num_images": {
+    "types": [
+     "integer"
+    ],
+    "min": 1,
+    "max": 10
+   },
+   "prompt": {
+    "types": [
+     "string"
+    ],
+    "maxLength": 32000
+   }
+  },
+  "returns": [
+   "images"
+  ]
  }
 }

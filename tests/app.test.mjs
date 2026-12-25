@@ -84,6 +84,51 @@ test('nothing is sent to the cloud before the user has confirmed that they are a
   assert.equal((await client.run('panel', { prompt: 'a cat' })).toString(), 'PNG');
 });
 
+test('a weak connection does not cost a finished picture', async (t) => {
+  const b = backend({ polls: 1, media: { 'image.png': Buffer.from('PNG') } });
+  const server = await serve(b);
+  t.after(server.close);
+  const troubles = [], uploads = []; // what happens to the next downloads and uploads
+  const fetchFn = (url, init) => {
+    if (String(url).startsWith(server.url)) return fetch(url, init);
+    if (init?.method === 'PUT' && uploads.shift() === 'broken') return Promise.reject(new TypeError('fetch failed'));
+    const trouble = String(url).includes('/result/') && troubles.shift();
+    if (trouble === 'broken') return Promise.reject(new TypeError('fetch failed'));
+    if (trouble === 'silent') return new Promise(() => {});
+    if (trouble === 'stops') return Promise.resolve(new Response(new ReadableStream({ start: (c) => c.enqueue(Buffer.from('P')) })));
+    return b.provider.fetch(url, init);
+  };
+  const client = createCloudClient({ url: server.url, anonKey: 'anon', getLicenseKey: () => 'PRO', fetchFn, sleep: async () => {}, quietMs: 30 });
+  const paid = () => PLANS.pro.monthlyCredits - b.db.accounts.get('PRO').subscription_credits;
+  const seen = [];
+  const draw = () => client.run('best_panel', { prompt: 'a cat' }, { onProgress: (_pct, msg) => seen.push(msg) });
+
+  troubles.push('broken', 'silent', 'stops', 'broken');
+  assert.equal((await draw()).toString(), 'PNG');
+  assert.equal(paid(), 4);
+  assert.match(seen.at(-1), /^Downloading.*trying again/);
+
+  // The connection stays away: the same request later gets the finished picture, and only a new one is paid for.
+  troubles.push(...Array(20).fill('broken'));
+  await assert.rejects(draw(), (e) => e.code === 'download' && /will not cost anything more/.test(e.message));
+  assert.equal(paid(), 8);
+  assert.equal((await draw()).toString(), 'PNG');
+  assert.equal(paid(), 8);
+  await draw();
+  assert.equal(paid(), 12);
+
+  uploads.push('broken', 'broken');
+  assert.equal(b.provider.files.get(new URL(await client.upload(Buffer.from('abc'), 'image/png', 'x.png')).pathname).toString(), 'abc');
+  uploads.push('broken', 'broken', 'broken');
+  await assert.rejects(client.upload(Buffer.from('abc'), 'image/png', 'x.png'), (e) => e.code === 'network');
+
+  // Cancel also ends the tries
+  const stop = new AbortController();
+  troubles.push(...Array(20).fill('broken'));
+  await assert.rejects(client.run('panel', { prompt: 'a dog' }, { signal: stop.signal, onProgress: (_pct, msg) => { if (/trying again/.test(msg)) stop.abort(); } }), (e) => e.code === 'canceled');
+  assert.ok(troubles.length > 15);
+});
+
 test('the app gets its picture from the backend over HTTP, and reports problems clearly', async (t) => {
   const b = backend({ polls: 2, media: { 'image.png': Buffer.from('PNG') } });
   const server = await serve(b);

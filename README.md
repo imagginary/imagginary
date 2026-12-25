@@ -48,7 +48,7 @@ Pro and Studio draw in the cloud, so they need no local models and no graphics c
 - **Pro** — 1,400 credits a month: region edits, poses, motion clips, video transfer, voices with lip sync, PDF, FCPXML and motion comic export
 - **Studio** — 6,000 credits a month: everything in Pro, plus your own trained styles, broadcast resolution and shared projects
 
-A panel costs 1 credit and a motion clip 23. Unused credits roll over for up to 2 months, and credits come back when a job fails. All prices are in [`pricing.ts`](supabase/functions/_shared/pricing.ts).
+A panel costs 1 credit, one in best quality 4 and a motion clip 23. Unused credits roll over for up to 2 months, and credits come back when a job fails. All prices are in [`pricing.ts`](supabase/functions/_shared/pricing.ts).
 
 ---
 

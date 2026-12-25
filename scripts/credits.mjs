@@ -29,5 +29,5 @@ console.table(Object.fromEntries(Object.entries(TOPUPS).map(([pack, t]) => [`${p
 
 console.log('\nWhat one month buys');
 console.table(Object.fromEntries(Object.entries(PLANS).map(([tier, p]) => [tier, Object.fromEntries(
-  ['panel', 'character_panel', 'motion', 'motion_premium'].map((f) => [FEATURES[f].label, Math.floor(p.monthlyCredits / FEATURES[f].credits)]),
+  ['panel', 'character_panel', 'best_panel', 'motion', 'motion_premium'].map((f) => [FEATURES[f].label, Math.floor(p.monthlyCredits / FEATURES[f].credits)]),
 )])));

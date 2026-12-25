@@ -41,18 +41,14 @@ export function registerCloudHandlers({
 
   ipcMain.on('cancel-cloud', () => { for (const c of running) c.abort(); });
 
+  /** Characters and finished panels are shown again with every later panel. An upload stays for a day, so once is enough. */
+  const uploaded = new Map(); // picture → { url, at }
   const uploadImage = async (data, name) => {
     const bytes = dataUrlToBuffer(data);
-    return cloud.upload(bytes, imageType(bytes), name);
-  };
-
-  /** A panel is shown again with every later panel of its scene. An upload stays for a day, so once is enough. */
-  const uploaded = new Map(); // picture → { url, at }
-  const uploadPanel = async (data) => {
-    const key = createHash('sha256').update(data).digest('hex');
+    const key = createHash('sha256').update(bytes).digest('hex');
     const known = uploaded.get(key);
     if (known && Date.now() - known.at < 12 * 3600_000) return known.url;
-    const url = await uploadImage(data, 'earlier-panel.png');
+    const url = await cloud.upload(bytes, imageType(bytes), name);
     uploaded.set(key, { url, at: Date.now() });
     return url;
   };
@@ -82,13 +78,19 @@ export function registerCloudHandlers({
     base64: asPng(await cloud.run('panel', { prompt, width, height, lora_url: loraUrl, lora_scale: loraScale }, { ...image, signal, onProgress: progress })),
   }));
 
+  const uploadReferences = (references) => Promise.all((references ?? []).map((r, i) => uploadImage(r, `character-${i + 1}.png`)));
+  const uploadEarlier = (earlier) => Promise.all((earlier ?? []).map(async ({ image: picture, samePlace }) => ({ url: await uploadImage(picture, 'earlier-panel.png'), same_place: samePlace })));
+
   handle('cloud-character-panel', async ({ prompt, width, height, references, scene, earlier }, { progress, signal }) => {
     const [scene_url, reference_urls, earlier_panels] = await Promise.all([
-      scene ? uploadImage(scene, 'scene.png') : undefined,
-      Promise.all((references ?? []).map((r, i) => uploadImage(r, `character-${i + 1}.png`))),
-      Promise.all((earlier ?? []).map(async ({ image: picture, samePlace }) => ({ url: await uploadPanel(picture), same_place: samePlace }))),
+      scene ? uploadImage(scene, 'scene.png') : undefined, uploadReferences(references), uploadEarlier(earlier),
     ]);
     return { base64: asPng(await cloud.run('character_panel', { prompt, width, height, reference_urls, scene_url, earlier_panels }, { ...image, signal, onProgress: progress })) };
+  });
+
+  handle('cloud-best-panel', async ({ prompt, width, height, references, earlier }, { progress, signal }) => {
+    const [reference_urls, earlier_panels] = await Promise.all([uploadReferences(references), uploadEarlier(earlier)]);
+    return { base64: asPng(await cloud.run('best_panel', { prompt, width, height, reference_urls, earlier_panels }, { ...image, expectedMs: 30_000, signal, onProgress: progress })) };
   });
 
   handle('cloud-inpaint', async ({ imageData, markedData, prompt }, { progress, signal }) => {

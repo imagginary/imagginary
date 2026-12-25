@@ -4,7 +4,7 @@ import { useCredits } from '../hooks/useCredits';
 import { FEATURES, VOICE_CLONING } from '../../supabase/functions/_shared/pricing';
 import type { Feature } from '../../supabase/functions/_shared/pricing';
 
-const SHOWN: Feature[] = ['panel', 'character_panel', 'inpaint', 'pose', 'motion', 'motion_transfer', 'lipsync', 'motion_premium', 'voice', 'lora'];
+const SHOWN: Feature[] = ['panel', 'character_panel', 'best_panel', 'inpaint', 'pose', 'motion', 'motion_transfer', 'lipsync', 'motion_premium', 'voice', 'lora'];
 
 interface Props {
   showCosts?: boolean;

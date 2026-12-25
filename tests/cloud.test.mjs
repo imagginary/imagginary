@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { backend, ENV } from './helpers/backend.mjs';
 import { wav } from './helpers/media.mjs';
-import { creditCost, FEATURES, PLANS, STYLE_PANEL_MODEL, TOPUPS } from '../supabase/functions/_shared/pricing.ts';
+import { BEST_PANEL_MODEL, creditCost, FEATURES, PLANS, STYLE_PANEL_MODEL, TOPUPS } from '../supabase/functions/_shared/pricing.ts';
 import { cleanPrompt, withoutSheetWords } from '../supabase/functions/_shared/cloud.ts';
 import { legacyBalance, legacySubmit } from '../supabase/functions/_shared/legacy.ts';
 
@@ -28,6 +28,7 @@ const withMedia = (seconds) => {
 const PARAMS = {
   panel: { prompt: 'a cat', width: 768, height: 432 },
   character_panel: { prompt: 'a cat', width: 768, height: 432, reference_urls: [IMG, IMG] },
+  best_panel: { prompt: 'a cat', width: 768, height: 432, reference_urls: [IMG], earlier_panels: [{ url: IMG, same_place: true }] },
   inpaint: { prompt: 'a hat', image_url: IMG, marked_url: IMG },
   pose: { prompt: '', image_url: IMG, pose_url: IMG },
   motion: { prompt: 'walks', image_url: IMG },
@@ -36,7 +37,7 @@ const PARAMS = {
   lipsync: { image_url: IMG, audio_url: LINE },
   lora: { data_url: 'https://v3.fal.media/files/a/training.zip', trigger_word: 'MYSTYLE_AB12' },
 };
-const COST = { panel: 1, character_panel: 1, inpaint: 2, pose: 2, motion: 23, motion_premium: 40, motion_transfer: 28, lipsync: 24, lora: 250 };
+const COST = { panel: 1, character_panel: 1, best_panel: 4, inpaint: 2, pose: 2, motion: 23, motion_premium: 40, motion_transfer: 28, lipsync: 24, lora: 250 };
 
 test('every feature sends a request its provider accepts, and charges the advertised price', async () => {
   assert.deepEqual([...Object.keys(PARAMS), 'voice'].sort(), Object.keys(FEATURES).sort());
@@ -137,6 +138,45 @@ test('the next panel of a scene is drawn with the finished ones in view', async 
   assert.match(both.prompt, /^In images 1, 2 and 3 you see reference pictures.*In images 4 and 5 you see finished panels/);
   await assert.rejects(draw({ earlier_panels: [{ url: 'https://example.com/x.png' }] }), /uploaded file/);
   await assert.rejects(draw({}), /character image/);
+});
+
+test('best quality uses the stronger model, with the same words and pictures and one price', async () => {
+  const b = backend(), at = (n) => `${IMG}?${n}`, words = 'Medium shot: Maya turns to the door. Style: ink, black and white.';
+  const draw = async (feature, params = {}) => {
+    const { cost } = await b.call('submit', 'PRO', { feature, params: { prompt: words, width: 768, height: 432, ...params } });
+    return { ...[...b.provider.jobs.values()].at(-1), cost };
+  };
+  const alone = await draw('best_panel');
+  assert.equal(alone.model, BEST_PANEL_MODEL);
+  assert.equal(alone.input.image_urls, undefined);
+  assert.deepEqual(alone.input.image_size, { width: 1872, height: 1056 });
+
+  const pictures = { reference_urls: [at('a'), at('b'), at('c')], earlier_panels: [1, 2, 3].map((n) => ({ url: at(n), same_place: true })) };
+  const scene = await draw('best_panel', pictures);
+  assert.equal(scene.model, FEATURES.best_panel.model);
+  assert.deepEqual(scene.input.image_urls, [at('a'), at('b'), at('c'), at(1)]); // four at most, because each one costs money
+  for (const job of [alone, scene]) {
+    assert.equal(job.cost, 4);
+    assert.equal(job.input.quality, 'medium'); // anything above costs more than the credits bring in
+    assert.match(job.input.prompt, /black, white and grey only/);
+    assert.doesNotMatch(job.input.prompt, /Place the camera close/);
+  }
+  const standard = await draw('character_panel', { ...pictures, earlier_panels: pictures.earlier_panels.slice(0, 1) });
+  assert.ok(standard.input.prompt.startsWith(scene.input.prompt), 'only the framing differs');
+  assert.match(standard.input.prompt, /Place the camera close/);
+});
+
+test('the standard model comes close, unless the shot wants distance', async () => {
+  const dictionary = readFileSync(new URL('../src/data/FilmLanguageDictionary.ts', import.meta.url), 'utf8');
+  const types = [...dictionary.matchAll(/term: '([^']+)',[^}]*?category: 'shot-type'/g)].map((m) => m[1]);
+  const close = async (prompt, feature = 'panel') => { const b = backend(); await b.call('submit', 'PRO', { feature, params: { ...PARAMS[feature], prompt } }); return /Place the camera close/.test([...b.provider.jobs.values()][0].input.prompt); };
+  const far = [];
+  for (const type of types) if (!await close(`Leo waits. These settings take priority: shot type: ${type}.`)) far.push(type);
+  assert.ok(types.length > 12 && far.includes('wide shot') && far.includes('extreme wide shot'), far.join(', '));
+  for (const type of ['medium shot', 'close-up', 'two-shot', 'insert shot']) assert.ok(types.includes(type) && !far.includes(type), type);
+  assert.equal(await close('Full-body reference drawing of one film character: a tall man'), false); // character portraits
+  assert.equal(await close('Far away a dog barks at Leo'), false);
+  assert.equal(await close('Leo runs. Leo: long coat, wide eyes', 'character_panel'), true);
 });
 
 test('a region edit sends the picture and its marked copy, with the words of the user', async () => {

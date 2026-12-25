@@ -172,6 +172,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Cloud features — run on the Imagginary backend, which holds the provider keys
   cloudPanel:          (params) => ipcRenderer.invoke('cloud-panel', params),
   cloudCharacterPanel: (params) => ipcRenderer.invoke('cloud-character-panel', params),
+  cloudBestPanel:      (params) => ipcRenderer.invoke('cloud-best-panel', params),
   cloudInpaint:        (params) => ipcRenderer.invoke('cloud-inpaint', params),
   cloudPose:           (params) => ipcRenderer.invoke('cloud-pose', params),
   cloudMotion:         (params) => ipcRenderer.invoke('cloud-motion', params),

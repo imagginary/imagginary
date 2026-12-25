@@ -143,6 +143,7 @@ export interface ElectronAPI {
 
   // Cloud features (Pro and Studio)
   cloudPanel: (params: { prompt: string; width: number; height: number; loraUrl?: string; loraScale?: number }) => Result<{ base64: string }>;
+  cloudBestPanel: (params: { prompt: string; width: number; height: number; references: string[]; earlier: { image: string; samePlace: boolean }[] }) => Result<{ base64: string }>;
   cloudCharacterPanel: (params: { prompt: string; width: number; height: number; references: string[]; scene?: string; earlier?: { image: string; samePlace: boolean }[] }) => Result<{ base64: string }>;
   cloudInpaint: (params: { imageData: string; markedData: string; prompt: string }) => Result<{ base64: string }>;
   cloudPose: (params: { imageData: string; poseImageData: string; prompt: string; people?: number }) => Result<{ base64: string }>;
