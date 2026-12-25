@@ -4,10 +4,19 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 
 const source = readFileSync(new URL('../src/services/shotText.ts', import.meta.url), 'utf8');
-const { clockTimes, keptSettings, ownSettings, shotText } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(source))}`);
+const { clockTimes, keptSettings, ownSettings, shotText, subjectOf } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(source))}`);
 
 const reading = { subject: 'two people lighting a match', background: 'kitchen', mood: 'tense', lighting: 'candle', angle: 'overhead', shotType: 'close-up', timeOfDay: 'night' };
 const panel = (more) => ({ shotType: 'close-up', angle: 'overhead', mood: 'tense', structuredPrompt: reading, ...more });
+
+test('the reader cannot add people to a shot without any', () => {
+  const cup = 'Close-up of a cup of coffee on a wooden table';
+  assert.equal(subjectOf('man drinking coffee', cup), cup);
+  assert.equal(subjectOf('cup of coffee with rising steam', cup), 'cup of coffee with rising steam');
+  assert.equal(subjectOf('man running', 'A man runs across the street'), 'man running');
+  assert.equal(subjectOf('man running', 'Un hombre corre por la calle'), 'man running'); // translated, not invented
+  assert.equal(subjectOf('', 'Rain'), 'Rain');
+});
 
 test("the cloud gets the user's own words, never the app's reading", () => {
   const own = ownSettings(panel());
@@ -136,4 +145,49 @@ test('poses with two people: both are complete, touch where they should, and can
   assert.equal(describePose(punch, true), 'The person on the right punches the person on the left in the face. The person on the left staggers back.');
   // One person stays as before.
   assert.equal(poseFigures(POSE_VOCABULARY[0], true).length, 1);
+});
+
+const beatsSource = readFileSync(new URL('../src/services/scriptBeats.ts', import.meta.url), 'utf8').replace("'./scriptCharacters'", JSON.stringify(namesUrl));
+const { peopleIn, scriptBeats, shotTypeFor, subjectFor } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(beatsSource))}`);
+
+test('the free script reader keeps everything that can be seen, and nothing that is spoken', () => {
+  const beats = scriptBeats(`EXT. FISHING VILLAGE - DAWN
+
+Fog over the harbour. OLD PEDRO, 70s, mends a net
+on the pier.
+
+A small boat drifts in with nobody on board.
+
+PEDRO
+(quietly)
+Elena?
+
+He drops the net. Silence.
+
+CUT TO:
+
+INT. BOAT CABIN - CONTINUOUS
+A lantern still burns.
+PEDRO (O.S.)
+Hello?`);
+  assert.deepEqual(beats.map((b) => b.text), [
+    'Fog over the harbour. OLD PEDRO, 70s, mends a net on the pier.', 'A small boat drifts in with nobody on board.', 'He drops the net. Silence.', 'A lantern still burns.',
+  ]);
+  assert.deepEqual(beats.map((b) => `${b.place}/${b.time}`), ['fishing village/DAWN', 'fishing village/DAWN', 'fishing village/DAWN', 'boat cabin/CONTINUOUS']);
+  const people = peopleIn(beats, ['OLD PEDRO']);
+  assert.deepEqual(people, [['OLD PEDRO'], [], ['OLD PEDRO'], []]); // "He" is whoever was seen last
+  assert.deepEqual(beats.map((_, i) => shotTypeFor(beats, i, people[i])), ['wide shot', 'insert shot', 'close-up', 'wide shot']);
+});
+
+test('a reader that forgets the people of a shot is corrected', () => {
+  const beat = { text: 'Fog over the harbour. OLD PEDRO mends a net.', place: 'village' };
+  assert.equal(subjectFor('fog over a harbour', beat, ['OLD PEDRO']), beat.text);
+  assert.equal(subjectFor('Pedro mending a net', beat, ['OLD PEDRO']), 'Pedro mending a net');
+});
+
+test('names on their own line and stories without scene headings are read too', () => {
+  assert.deepEqual(scriptBeats('INT. BAR - NIGHT\n\nKANE\n\n(quietly)\n\nWe found it.\n\nHe drinks.').map((b) => b.text), ['He drinks.']);
+  assert.deepEqual(scriptBeats('A girl finds a strange door in the forest. She opens it slowly. Nothing.\n\nA ship burns on the horizon.').map((b) => b.text),
+    ['A girl finds a strange door in the forest.', 'She opens it slowly. Nothing.', 'A ship burns on the horizon.']);
+  assert.deepEqual(scriptBeats('  \n '), []);
 });

@@ -43,3 +43,8 @@ export const SUPPORT_EMAIL = 'support@imagginary.com';
 export function refusedForContent(message?: string | null): boolean {
   return /content rules/i.test(message ?? '');
 }
+
+/** What the app or the server says when the credits do not cover a job. */
+export function outOfCredits(message?: string | null): boolean {
+  return /^(This needs|You need) [\d,.]+ credits?\b.*\bhave\b/i.test(message ?? '');
+}

@@ -1,7 +1,7 @@
 // Two or more people in one project, without a network: every message goes through a stand-in with the limits of Supabase's free plan.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 
 const source = (name) => stripTypeScriptTypes(readFileSync(new URL(`../src/services/${name}.ts`, import.meta.url), 'utf8'), { mode: 'transform' });
@@ -269,4 +269,13 @@ test('parts keep what only exists on this computer', () => {
   assert.deepEqual([next.panels[0].shotDescription, next.panels[0].motionClipPath, next.panels[0].generatedImageData], ['two', '/clip.mp4', picture('x')]);
   assert.equal(stable(partsOf(next).get('panel:a').value), stable(value));
 });
+});
+
+test('pictures are read in a way that also works in a window behind another one', () => {
+  // image.decode() may never finish there: the teammate then waited for the pictures for ever.
+  const src = new URL('../src/', import.meta.url);
+  for (const name of readdirSync(src, { recursive: true }).filter((n) => /\.tsx?$/.test(n))) {
+    const code = readFileSync(new URL(name.replaceAll('\\', '/'), src), 'utf8').replace(/^\s*(\/\/|\*).*$/gm, '');
+    assert.doesNotMatch(code, /\.decode\(\)/, name);
+  }
 });

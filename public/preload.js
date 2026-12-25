@@ -7,6 +7,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Project persistence
   saveProject: (projectData, filePath) => ipcRenderer.invoke('save-project', projectData, filePath),
   loadProject: (filePath) => ipcRenderer.invoke('load-project', filePath),
+  keepUnsaved: (projectData) => ipcRenderer.invoke('unsaved-keep', projectData),
+  loadUnsaved: () => ipcRenderer.invoke('unsaved-load'),
+  clearUnsaved: () => ipcRenderer.invoke('unsaved-clear'),
+  /** The window is about to close: `keep` stores the work, then it closes. */
+  onKeepWork: (keep) => {
+    const handler = () => { Promise.resolve().then(keep).catch(() => {}).then(() => ipcRenderer.send('work-kept')); };
+    ipcRenderer.on('keep-work', handler);
+    return () => ipcRenderer.removeListener('keep-work', handler);
+  },
   showSaveDialog: (options) => ipcRenderer.invoke('show-save-dialog', options),
   showOpenDialog: (options) => ipcRenderer.invoke('show-open-dialog', options),
   showExportDialog: (options) => ipcRenderer.invoke('show-export-dialog', options),

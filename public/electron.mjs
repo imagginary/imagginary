@@ -15,7 +15,9 @@ import { createCloudClient } from './cloudClient.mjs';
 import { registerCloudHandlers } from './cloudHandlers.mjs';
 import { XFADE_SECONDS, comicSound, hasSound } from './comicSound.mjs';
 import { createLocalSetup, fetchMissing, findComfyUIPath, isPortOpen, streamDownload } from './localSetup.mjs';
+import { animaticTrack, filmFrames } from './animatic.mjs';
 import { registerUpdates } from './updates.mjs';
+import { registerUnsavedWork } from './unsavedWork.mjs';
 import { registerVoiceHandlers } from './voice.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -82,11 +84,12 @@ const localSetup = createLocalSetup({
 });
 
 /** Starts what is installed, and downloads the rest for those who draw on this computer. */
-function startLocalParts() {
+async function startLocalParts() {
   if (!app.isPackaged || START_TEST) return; // in development you start Ollama and ComfyUI yourself
-  void localSetup.start({
-    download: fetchMissing({ choice: store.get('localDrawing'), licensed: !!readLicense(), done: fs.existsSync(setupDoneFlag()) }),
-  });
+  const choice = store.get('localDrawing'), licensed = !!readLicense();
+  const { phase } = await localSetup.start({ download: fetchMissing({ choice, licensed, done: fs.existsSync(setupDoneFlag()) }) });
+  // Installed by a version that did not use the graphics card on Windows
+  if (phase === 'ready' && fetchMissing({ choice, licensed, done: false })) void localSetup.getFaster();
 }
 
 // ── Windows ──────────────────────────────────────────────────────────────────
@@ -102,6 +105,8 @@ function createMainWindow() {
     trafficLightPosition: { x: 16, y: 15 }, // centred in the 44 px title bar, which leaves room for them
     backgroundColor: '#030712',
     webPreferences: {
+      // Drawing a script and sharing pictures go on at full speed while another window is in front.
+      backgroundThrottling: false,
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
@@ -123,6 +128,7 @@ function createMainWindow() {
     mainWindow.webContents.openDevTools();
   }
 
+  unsavedWork.guard(mainWindow);
   mainWindow.on('closed', () => { mainWindow = null; });
 
   mainWindow.once('ready-to-show', () => {
@@ -303,7 +309,7 @@ app.whenReady().then(async () => {
   createMainWindow();
   startLocalParts();
   const updates = registerUpdates({
-    autoUpdater, ipcMain,
+    autoUpdater, ipcMain, beforeInstall: unsavedWork.release, // the window has saved everything by then
     send: (channel, data) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, data); },
   });
   if (app.isPackaged && !START_TEST) updates.watch();
@@ -566,6 +572,7 @@ ipcMain.handle('download-absolute-reality', async (event) => {
 });
 
 // Project persistence
+const unsavedWork = registerUnsavedWork({ app, ipcMain, file: path.join(app.getPath('userData'), 'unsaved-project.imagginary'), maxSize: MAX_PROJECT_SIZE });
 ipcMain.handle('save-project', async (_event, projectData, filePath) => {
   try {
     assertSafePath(filePath);
@@ -882,16 +889,10 @@ ipcMain.handle('export-animatic', async (event, panelList, outputPath) => {
       return { success: false, error: 'No generated panel images found' };
     }
 
-    // Build concat demuxer file — duplicate last entry to avoid ffmpeg trimming it
-    const lines = [];
-    for (const { imagePath, duration } of resolved) {
-      lines.push(`file '${imagePath.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`);
-      lines.push(`duration ${duration}`);
-    }
-    const last = resolved[resolved.length - 1];
-    lines.push(`file '${last.imagePath.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`);
-    lines.push(`duration ${last.duration}`);
-    fs.writeFileSync(concatFile, lines.join('\n'), 'utf8');
+    const frames = await filmFrames(ffmpegBin, resolved, app.getPath('temp'));
+    tempFiles.push(...frames.map((f) => f.imagePath));
+    const { list, filter, seconds: totalDuration } = animaticTrack(frames);
+    fs.writeFileSync(concatFile, list, 'utf8');
 
     // Pick encoder — prefer VideoToolbox on Apple Silicon for speed
     const encoder = await new Promise((resolve) => {
@@ -907,12 +908,12 @@ ipcMain.handle('export-animatic', async (event, panelList, outputPath) => {
     });
 
     const pixFmtArgs = encoder === 'h264_videotoolbox' ? [] : ['-pix_fmt', 'yuv420p'];
-    const totalDuration = resolved.reduce((s, p) => s + p.duration, 0);
 
     // Collect per-panel voice tracks with their timeline offsets
     const voiceTracks = [];
     let cumulativeMs = 0;
     for (const panel of panelList) {
+      if (!panel.imageData && !(panel.imagePath && fs.existsSync(panel.imagePath))) continue; // not in the film
       if (panel.voicePath && fs.existsSync(panel.voicePath)) {
         voiceTracks.push({ path: panel.voicePath, delayMs: Math.round(cumulativeMs) });
       }
@@ -935,7 +936,7 @@ ipcMain.handle('export-animatic', async (event, panelList, outputPath) => {
     const ffmpegArgs = [
       '-y', '-f', 'concat', '-safe', '0', '-i', concatFile,
       ...voiceInputArgs,
-      '-vf', 'scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2',
+      '-vf', filter,
       '-c:v', encoder, ...pixFmtArgs,
       ...audioArgs,
       '-movflags', '+faststart', outputPath,
@@ -1495,7 +1496,8 @@ function readLicense() {
 function writeLicense(license) {
   fs.writeFileSync(getLicensePath(), JSON.stringify(signLicense(license), null, 2), 'utf8');
   // Drawing moves to the cloud: downloads that the user did not ask for are not needed any more.
-  if (localSetup.state().phase === 'working' && localSetup.state().download && store.get('localDrawing') !== true) void localSetup.stop();
+  const { phase, download, faster } = localSetup.state();
+  if (((phase === 'working' && download) || faster === 'loading') && store.get('localDrawing') !== true) void localSetup.stop();
 }
 
 registerCloudHandlers({

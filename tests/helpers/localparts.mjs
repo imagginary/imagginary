@@ -41,13 +41,19 @@ http.createServer((q, r) => {
 const PYTHON = `
 const fs = require('fs'), path = require('path'), http = require('http'), a = process.argv.slice(2);
 if (a[0] === '--version') { console.log('Python 3.12'); process.exit(0); }
+if (a[0] === '-c') { console.log(a[1].includes('version_info') ? (fs.existsSync(path.join(process.env.HOME, 'python-old')) ? 'cp39' : 'cp312') : 'True'); process.exit(0); }
 if (a[0] === '-m' && a[1] === 'venv') { const f = path.join(a[2], 'bin', 'python3'); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.copyFileSync(__filename, f); fs.chmodSync(f, 0o755); process.exit(0); }
 if (a[0] === '-m' && a[1] === 'pip') {
+  fs.appendFileSync(path.join(process.env.HOME, 'pip-calls'), a.slice(3).join(' ') + '\\n');
   if (fs.existsSync(path.join(process.env.HOME, 'pip-fails'))) { console.error('no network'); process.exit(1); }
+  if (fs.existsSync(path.join(process.env.HOME, 'pip-old')) && a.includes('--uploaded-prior-to')) { console.error('no such option: --uploaded-prior-to'); process.exit(2); }
+  if (a.includes('--upgrade')) process.exit(0);
+  // The part for the graphics card: installed from files that have to be there
+  if (a.includes('--no-index')) { for (const f of a.filter((x) => x.endsWith('.whl'))) if (fs.readFileSync(f, 'utf8') !== 'wheel ' + path.basename(f)) { console.error('BadZipFile'); process.exit(1); } process.exit(0); }
   console.log('Collecting torch\\nInstalling collected packages: torch'); fs.writeFileSync('installed', ''); process.exit(0);
 }
 if (a[0] === 'main.py') {
-  if (!fs.existsSync('installed')) { console.error('ModuleNotFoundError: torch'); process.exit(1); }
+  if (!fs.existsSync('installed') || fs.existsSync(path.join(process.env.HOME, 'engine-broken'))) { console.error('ModuleNotFoundError: torch'); process.exit(1); }
   const dir = path.join('models', 'checkpoints');
   http.createServer((q, r) => r.end(JSON.stringify(q.url.startsWith('/object_info') ? { CheckpointLoaderSimple: { input: { required: { ckpt_name: [fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.safetensors')) : []] } } } } : {}))).listen(a[a.indexOf('--port') + 1], '127.0.0.1');
 }`;
@@ -66,9 +72,10 @@ export async function localParts(t, { reader = true } = {}) {
   fs.writeFileSync(path.join(source, 'requirements.txt'), 'torch\n');
   execFileSync('tar', ['-czf', path.join(home, 'engine.tar.gz'), '-C', path.join(home, 'src'), 'ComfyUI-0.3.12']);
 
-  const files = { '/engine': fs.readFileSync(path.join(home, 'engine.tar.gz')), '/model': tinyModel() };
+  const wheels = ['torch-2.11.0', 'torchvision-0.26.0', 'torchaudio-2.11.0'].map((p) => `${p}+cu128-cp312-cp312-${process.platform === 'win32' ? 'win_amd64' : 'manylinux_2_28_x86_64'}.whl`);
+  const files = { ...Object.fromEntries(wheels.map((w) => [`/card/cu128/${encodeURIComponent(w)}`, Buffer.from(`wheel ${w}`)])), '/engine': fs.readFileSync(path.join(home, 'engine.tar.gz')), '/model': tinyModel() };
   const requests = [];
-  const web = { files, requests, cutAt: 0, status: 0 };
+  const web = { files, requests, cutAt: 0, cutAlways: false, status: 0 };
   const server = http.createServer((q, r) => {
     requests.push([q.url, q.headers.range ?? '']);
     if (web.status) { r.statusCode = web.status; return r.end('<html>no</html>'); }
@@ -76,7 +83,7 @@ export async function localParts(t, { reader = true } = {}) {
     const body = files[q.url.slice(6)], from = Number(q.headers.range?.match(/\d+/)?.[0] ?? 0);
     if (from >= body.length && from) { r.statusCode = 416; return r.end(); }
     r.writeHead(from ? 206 : 200, { 'content-length': body.length - from });
-    if (web.cutAt && q.url === '/files/model') { const n = web.cutAt; web.cutAt = 0; r.write(body.subarray(from, from + n)); return setTimeout(() => r.destroy(), 20); }
+    if (web.cutAt && q.url === '/files/model') { const n = web.cutAt; if (!web.cutAlways) web.cutAt = 0; r.write(body.subarray(from, from + n)); return setTimeout(() => r.destroy(), 20); }
     r.end(body.subarray(from));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -86,7 +93,7 @@ export async function localParts(t, { reader = true } = {}) {
   const states = [], log = [], open = [];
   const make = (more = {}) => {
     const setup = createLocalSetup({
-      home, temp: path.join(home, 'src'), resourcesPath, ports, ollama: path.join(home, 'no-ollama'), pythons: [python], engineUrl: `${url}/engine`, modelUrl: `${url}/model`,
+      home, temp: path.join(home, 'src'), resourcesPath, ports, ollama: path.join(home, 'no-ollama'), pythons: [python], engineUrl: `${url}/engine`, modelUrl: `${url}/model`, cardUrl: `${url}/card`, graphicsCard: async () => null,
       freeBytes: async () => 100 * 1024 ** 3, times: { poll: 20, readerStart: 5000, engineStart: 5000, stall: 3000, retry: 1, update: 0 },
       onChange: (s) => states.push(s), log: (l) => log.push(l), ...more,
     });

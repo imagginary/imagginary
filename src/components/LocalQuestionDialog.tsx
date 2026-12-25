@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Monitor } from 'lucide-react';
-import { refusedForContent } from '../data/ContentRules';
+import { outOfCredits, refusedForContent } from '../data/ContentRules';
 import { LocalQuestion, onLocalQuestion } from '../services/localQuestion';
 
 /** Shown when the cloud did not draw a picture and this computer could. */
-export default function LocalQuestionDialog({ onOpenRules }: { onOpenRules: () => void }) {
+export default function LocalQuestionDialog({ onOpenRules, onBuyCredits }: { onOpenRules: () => void; onBuyCredits: () => void }) {
   const [question, setQuestion] = useState<LocalQuestion | null>(null);
   const [remember, setRemember] = useState(false);
   useEffect(() => onLocalQuestion((next) => { setRemember(false); setQuestion(next); }), []);
@@ -36,6 +36,11 @@ export default function LocalQuestionDialog({ onOpenRules }: { onOpenRules: () =
           Do the same for this problem until I close the app
         </label>
         <div className="mt-4 flex justify-end gap-2">
+          {outOfCredits(question.reason) && (
+            <button onClick={() => { question.answer(false, false); onBuyCredits(); }} className={`${button} mr-auto text-imagginary-400 hover:text-imagginary-300`}>
+              Get more credits
+            </button>
+          )}
           <button onClick={() => question.answer(true, remember)} className={`${button} bg-gray-800 hover:bg-gray-700 text-gray-200`}>
             Draw on this computer
           </button>

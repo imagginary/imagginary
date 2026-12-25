@@ -26,6 +26,7 @@ import { isCanceled } from '../services/CloudService';
 import MotionEnginePicker, { motionEngineNote, useMotionEngine } from './MotionEnginePicker';
 import { renderPoseToDataURL, expandSequence } from '../services/PoseEngineService';
 import { ProFeatureGate } from './ProFeatureGate';
+import { useEscape } from '../hooks/useEscape';
 
 // ── Category list ─────────────────────────────────────────────────────────────
 
@@ -195,6 +196,7 @@ export default function MotionLibrary({
   onClose,
   onUpgrade,
 }: MotionLibraryProps) {
+  useEscape(onClose);
   const [clips, setClips] = useState<MotionClip[]>([]);
   const [filtered, setFiltered] = useState<MotionClip[]>([]);
   const [searchInput, setSearchInput] = useState('');
@@ -391,7 +393,7 @@ export default function MotionLibrary({
             {/* Category pills */}
             <div className="px-4 py-2 border-b border-gray-800 shrink-0 overflow-x-auto">
               <div className="flex gap-1.5 min-w-max">
-                {ALL_CATEGORIES.map((cat) => (
+                {ALL_CATEGORIES.filter(({ id }) => id === 'all' || clips.some((c) => c.category === id)).map((cat) => (
                   <button
                     key={cat.id}
                     onClick={() => setActiveCategory(cat.id)}

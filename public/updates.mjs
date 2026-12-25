@@ -2,7 +2,7 @@
 const CHECK_EVERY = 4 * 60 * 60 * 1000;
 
 /** Fetches a new version in the background and tells the window once it only needs a restart. */
-export function registerUpdates({ autoUpdater, ipcMain, send, log = console.error }) {
+export function registerUpdates({ autoUpdater, ipcMain, send, beforeInstall = () => {}, log = console.error }) {
   let ready = null;
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
@@ -11,7 +11,7 @@ export function registerUpdates({ autoUpdater, ipcMain, send, log = console.erro
   autoUpdater.on('error', (err) => log('[update]', err?.message ?? err));
   ipcMain.handle('get-ready-update', () => ready);
   ipcMain.handle('install-update', () => {
-    if (ready) autoUpdater.quitAndInstall(false, true);
+    if (ready) { beforeInstall(); autoUpdater.quitAndInstall(false, true); }
     return !!ready;
   });
   const check = async () => {

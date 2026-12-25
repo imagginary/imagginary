@@ -6,6 +6,8 @@ import { licenseService } from './LicenseService';
 import { CloudFeatureError, runCloud } from './CloudService';
 import { clockTimes } from './shotText';
 import { namesIn, textByName } from './scriptCharacters';
+import { peopleIn, scriptBeats, shotTypeFor, subjectFor } from './scriptBeats';
+import { subjectOf } from './shotText';
 
 const FALLBACK_MODELS = ['qwen2.5:7b', 'qwen2.5:3b', 'qwen2.5:1.5b', 'llama3.2:3b', 'llama3.1:8b', 'mistral:7b', 'phi3:mini'];
 
@@ -32,6 +34,12 @@ Do not add characters that are not mentioned.
 If the action describes one person acting alone, the subject must describe one person only.
 If the script says "Detective Kane sits at his desk" — subject is "Detective Kane alone at desk", not "two detectives".`;
 
+// Without it the small local model put a person into three of four shots that show only a thing.
+const RULE_NO_PEOPLE = `RULE — SHOTS WITHOUT PEOPLE:
+Many shots show only a thing, an animal or a place. Then the subject is that thing, animal or place, and there is no person anywhere in your answer.
+  "Close-up of a cup of coffee on a wooden table, steam rising" → subject: "cup of coffee with rising steam"
+  "An empty road in the desert" → subject: "empty road"`;
+
 const RULE_MOOD_GENRE = `RULE — MOOD:
 Read the full scene context before assigning mood.
 If the scene heading or content indicates crime/thriller/detective/murder — default mood to "tense", "dramatic", or "noir" unless dialogue explicitly indicates otherwise.
@@ -43,6 +51,25 @@ const EXTRACT_CHARACTERS_PROMPT =
 `You are a screenplay analyst. Extract character names from script text.
 Return ONLY a JSON array of character name strings. No explanation, no markdown.
 Example: ["KANE", "DETECTIVE", "WOMAN"]`;
+
+// Small models choose well from a short list and badly from a long one.
+const LOCAL_SHOTS = ['wide shot', 'medium shot', 'close-up', 'insert shot', 'over-the-shoulder shot', 'two-shot'];
+const LOCAL_MOODS = ['tense', 'melancholic', 'intimate', 'serene', 'foreboding', 'mysterious', 'playful', 'epic', 'gritty', 'film noir'];
+const LOCAL_LIGHTS = ['soft light', 'hard light', 'low key lighting', 'high key lighting', 'golden hour', 'moonlight', 'candlelight', 'neon light', 'overcast daylight', 'practical lights'];
+const LOCAL_BATCH = 8;
+const MAX_LOCAL_SHOTS = 40;
+
+const LOCAL_SCRIPT_PROMPT =
+`You are a storyboard artist. You get the shots of a film scene in story order and say how to film each one. Answer with JSON.
+shots: exactly one entry for every numbered shot, in the same order.
+- subject: in English, in at most 15 words: who or what this shot shows and what it is doing. Use the names. If the text shows only a thing or a place, name no person.
+- shotType: "wide shot" for a place or a whole person moving through it, "medium shot" for what someone does, "close-up" for a face, "insert shot" for a thing without people, "two-shot" for two people together.
+- mood and lighting: what fits this shot, its time of day and the light the text mentions.
+people: every person the shots name, once: name as written, look: age, hair, clothes with colours. Take what the text says and decide the rest.`;
+
+/** A two-shot needs two people, and a shot over a shoulder somebody. */
+const fits = (shotType: string | undefined, people: number) => !!shotType && !(shotType === 'two-shot' && people < 2) && !(shotType === 'over-the-shoulder shot' && !people);
+const lookupAngle = (text: string) => ['low angle', 'high angle', "bird's eye view", 'dutch angle', 'overhead'].find((a) => text.toLowerCase().includes(a));
 
 // ── Shot-parsing system prompt (built once at module load) ────────────────────
 
@@ -74,10 +101,12 @@ ${RULE_TIME_OF_DAY}
 
 ${RULE_CHARACTER_COUNT}
 
+${RULE_NO_PEOPLE}
+
 ${RULE_MOOD_GENRE}
 
 Your task is to analyze a shot description and return a JSON object with these exact fields:
-- subject: the main character(s) AND their primary action in the shot. Include what they are doing, not just who they are. Examples:
+- subject: who or what the shot shows, taken from the description. If there are people, also what they are doing, not just who they are. Examples:
   "husband stabbing wife with knife" not "husband"
   "detective examining crime scene" not "detective"
   "two men fighting, one punching the other" not "two men"
@@ -95,7 +124,7 @@ Rules:
 2. Be specific and descriptive - these will become image generation prompts
 3. Use cinematic language for prompt compatibility
 4. If a field is not specified, make a reasonable artistic choice
-5. The subject must include both WHO is in the shot AND WHAT they are doing. A subject with no action is incomplete. "man" is wrong. "man aiming gun at another man" is correct.
+5. If the description mentions people, the subject must include both WHO is in the shot AND WHAT they are doing. A subject with no action is incomplete. "man" is wrong. "man aiming gun at another man" is correct.
 6. Keep each field concise but descriptive (max 20 words per field)
 7. timeOfDay: if the description contains an explicit time token from a scene heading
    (NIGHT, DAY, DAWN, DUSK, MORNING, EVENING) use it directly — do NOT infer timeOfDay
@@ -216,8 +245,8 @@ export class OllamaService {
     return this.listInstalledModels();
   }
 
-  /** Sends one chat request to Ollama. With `json`, the model must answer with a JSON object. */
-  private async chat(system: string, user: string, opts: { temperature: number; timeoutMs: number; json?: boolean }): Promise<string> {
+  /** Sends one chat request to Ollama. With `json`, the model must answer with a JSON object, or exactly in the form of that schema. */
+  private async chat(system: string, user: string, opts: { temperature: number; timeoutMs: number; json?: boolean | object }): Promise<string> {
     const response = await fetch(`${getOllamaUrl()}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -225,7 +254,7 @@ export class OllamaService {
         model: this.getModel(),
         messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
         stream: false,
-        ...(opts.json ? { format: 'json' } : {}),
+        ...(opts.json ? { format: opts.json === true ? 'json' : opts.json } : {}),
         options: { temperature: opts.temperature, top_p: 0.9, num_ctx: 8192 },
       }),
       signal: AbortSignal.timeout(opts.timeoutMs),
@@ -354,8 +383,7 @@ Return only the JSON object. No explanation, no markdown, no preamble.`;
     if (cloudError instanceof CloudFeatureError && cloudError.code === 'too_long') throw cloudError;
 
     try {
-      const content = await this.chat(systemPrompt, scriptText, { temperature: TEMP_BALANCED, timeoutMs: 180_000, json: true });
-      return this.parseScreenplayJSON(content, scriptText) ?? { shots: this.screenplayFallback(scriptText), looks: {}, places: {} };
+      return await this.readLocally(scriptText);
     } catch (error) {
       // Without Ollama, say what went wrong in the cloud, not that Ollama could not be reached.
       if (cloudError) throw cloudError;
@@ -365,6 +393,49 @@ Return only the JSON object. No explanation, no markdown, no preamble.`;
       }
       throw error;
     }
+  }
+
+  /** Reads a script with the small model on this computer: the app finds the shots, the model says how to film them. */
+  private async readLocally(scriptText: string): Promise<ScriptReading> {
+    const beats = scriptBeats(scriptText);
+    if (!beats.length) return { shots: this.screenplayFallback(scriptText), looks: {}, places: {} };
+    if (beats.length > MAX_LOCAL_SHOTS) throw new Error(`This would be about ${beats.length} shots. Please paste one or two scenes at a time, for up to ${MAX_LOCAL_SHOTS} shots.`);
+
+    const text = { type: 'string' }, choice = (values: string[]) => ({ type: 'string', enum: values });
+    const looks: Record<string, string> = {};
+    const views: Partial<ScriptShot>[] = [];
+    for (let from = 0; from < beats.length; from += LOCAL_BATCH) {
+      const part = beats.slice(from, from + LOCAL_BATCH);
+      const shot = { type: 'object', required: ['subject', 'shotType', 'mood', 'lighting'], properties: { subject: text, shotType: choice(LOCAL_SHOTS), mood: choice(LOCAL_MOODS), lighting: choice(LOCAL_LIGHTS) } };
+      const person = { type: 'object', required: ['name', 'look'], properties: { name: text, look: text } };
+      const format = { type: 'object', required: ['people', 'shots'], properties: { people: { type: 'array', maxItems: 8, items: person }, shots: { type: 'array', minItems: part.length, maxItems: part.length, items: shot } } };
+      const list = part.map((b, i) => `${i + 1}. ${b.place ? `[${b.place}${b.time ? `, ${b.time.toLowerCase()}` : ''}] ` : ''}${b.text}`).join('\n');
+      const reply = extractJSON(await this.chat(LOCAL_SCRIPT_PROMPT, `These are the ${part.length} shots:\n${list}`, { temperature: TEMP_STRUCTURED, timeoutMs: 180_000, json: format })) as { people?: { name?: string; look?: string }[]; shots?: Partial<ScriptShot>[] } | null;
+      for (const p of Array.isArray(reply?.people) ? reply!.people! : []) {
+        const name = p?.name?.trim(), look = p?.look?.trim();
+        // Only people the script names, and no second look for the same one.
+        if (name && look && name.length < 40 && namesIn(scriptText, [name]).length && !Object.keys(looks).some((k) => namesIn(k, [name]).length || namesIn(name, [k]).length)) looks[name] = look;
+      }
+      part.forEach((_, i) => { views[from + i] = (Array.isArray(reply?.shots) && reply!.shots![i]) || {}; });
+    }
+
+    const people = peopleIn(beats, Object.keys(looks));
+    const times = clockTimes(beats.map((b) => b.time));
+    const allTheSame = beats.length > 2 && new Set(views.map((v) => v.shotType)).size === 1;
+    return { looks, places: {}, shots: beats.map((beat, i) => ({
+      order: i + 1,
+      shotDescription: beat.text,
+      timeOfDay: times[i],
+      shotType: !allTheSame && fits(views[i].shotType, people[i].length) ? views[i].shotType! : shotTypeFor(beats, i, people[i]),
+      subject: people[i].length ? subjectFor(views[i].subject ?? '', beat, people[i]) : subjectOf(views[i].subject ?? '', beat.text),
+      place: beat.place || undefined,
+      background: beat.place || 'environment',
+      mood: views[i].mood || 'dramatic',
+      lighting: views[i].lighting || 'natural light',
+      angle: lookupAngle(beat.text) ?? 'eye level',
+      characterNames: people[i],
+      assignedCharacterIds: [],
+    })) };
   }
 
   /** Reads the model's answer, or null when it holds no shots. */
@@ -440,7 +511,7 @@ Return only the JSON object. No explanation, no markdown, no preamble.`;
     const parsed = extractJSON(content) as Partial<StructuredPrompt> | null;
     if (!parsed || Array.isArray(parsed) || !Object.keys(parsed).length) return this.fallbackParse(content, description);
     return {
-      subject: parsed.subject || 'figure in scene',
+      subject: subjectOf(parsed.subject || '', description),
       background: parsed.background || 'environment',
       mood: parsed.mood || 'dramatic',
       lighting: parsed.lighting || 'natural lighting',

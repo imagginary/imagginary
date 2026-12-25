@@ -8,6 +8,7 @@ import {
 import { ASPECT_RATIOS, DEFAULT_ASPECT_RATIO_ID } from '../data/AspectRatios';
 import { licenseService } from '../services/LicenseService';
 import { customStyleService } from '../services/CustomStyleService';
+import { useEscape } from '../hooks/useEscape';
 
 interface StylePickerProps {
   currentStyle: StyleProfile;
@@ -31,6 +32,7 @@ export default function StylePicker({
   onOpenLoraTrainer,
   customStylesKey: _key,
 }: StylePickerProps) {
+  useEscape(onClose);
   const [selected, setSelected] = useState<StyleProfile>(currentStyle);
   const [selectedRatioId, setSelectedRatioId] = useState<string>(
     currentAspectRatioId ?? DEFAULT_ASPECT_RATIO_ID

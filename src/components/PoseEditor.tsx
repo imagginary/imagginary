@@ -28,6 +28,7 @@ import {
 } from '../data/PoseVocabulary';
 import { buildKeyframeSequence, expandSequence, matchPoseTemplates, poseBoxRatio } from '../services/PoseEngineService';
 import { licenseService, creditCost } from '../services/LicenseService';
+import { useEscape } from '../hooks/useEscape';
 
 // ── Props ────────────────────────────────────────────────────────────────────
 
@@ -238,6 +239,7 @@ export default function PoseEditor({
   onUpgrade,
   onClose,
 }: PoseEditorProps) {
+  useEscape(onClose);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<PoseCategory | 'all'>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);

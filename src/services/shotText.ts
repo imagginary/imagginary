@@ -49,3 +49,12 @@ export function clockTimes(times: (string | undefined)[]): string[] {
     return now;
   });
 }
+
+const PEOPLE = /\b(man|men|woman|women|person|people|someone|somebody|figure|boy|girl|child|children|couple|character|detective|seaman|sailor|hands?|his|her|he|she|they)\b/i;
+const ENGLISH = /\b(the|an?|of|with|and|at|is|on)\b/i;
+
+/** What a shot shows. If the reader added a person the description does not mention, the user's own words are used. */
+export function subjectOf(read: string, description: string): string {
+  const invented = PEOPLE.test(read) && ENGLISH.test(description) && !PEOPLE.test(description);
+  return read && !invented ? read : description.trim().slice(0, 120);
+}

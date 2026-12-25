@@ -6,7 +6,8 @@ import { AspectRatio, getAspectRatio, DEFAULT_ASPECT_RATIO_ID } from '../data/As
 import { settingsService } from '../services/SettingsService';
 import { licenseService, creditCost } from '../services/LicenseService';
 import { FEATURES } from '../../supabase/functions/_shared/pricing';
-import { refusedForContent } from '../data/ContentRules';
+import { load } from '../services/regionEdit';
+import { outOfCredits, refusedForContent } from '../data/ContentRules';
 import { fileUrl } from '../services/LipSyncService';
 import type { MotionEngine } from '../services/ComfyUIService';
 import MotionEnginePicker, { motionEngineNote, useMotionEngine } from './MotionEnginePicker';
@@ -29,6 +30,7 @@ interface PanelViewerProps {
   onOpenVoiceStudio?: () => void;
   onOpenSettings?: () => void;
   onOpenRules?: () => void;
+  onBuyCredits?: () => void;
   onClearError?: () => void;
   /** Stops whatever is running on this panel. */
   onCancel?: () => void;
@@ -91,6 +93,7 @@ export default function PanelViewer({
   onOpenVoiceStudio,
   onOpenSettings,
   onOpenRules,
+  onBuyCredits,
   onClearError,
   onCancel,
   comfyuiConnected,
@@ -329,10 +332,8 @@ export default function PanelViewer({
   async function handleApplyEdit() {
     if (!panel?.generatedImageData || !hasMask || !editDescription.trim() || !onInpaintEdit) return;
     // The mask must match the picture, which can be larger than the panel's nominal size.
-    const picture = new Image();
-    picture.src = panel.generatedImageData;
-    await picture.decode().catch(() => {});
-    const maskData = exportMask(picture.naturalWidth || aspectRatio.width, picture.naturalHeight || aspectRatio.height);
+    const picture = await load(panel.generatedImageData).catch(() => null);
+    const maskData = exportMask(picture?.naturalWidth || aspectRatio.width, picture?.naturalHeight || aspectRatio.height);
     onInpaintEdit(panel.id, maskData, editDescription.trim());
     setEditMode(false);
     setEditDescription('');
@@ -779,6 +780,14 @@ export default function PanelViewer({
                   onClick={(e) => { e.stopPropagation(); window.electronAPI?.openExternal(progress.errorLink!.url); }}
                 >
                   {progress.errorLink.label}
+                </button>
+              )}
+              {onBuyCredits && outOfCredits(progress?.error) && (
+                <button
+                  className="mt-4 text-xs px-4 py-2 rounded bg-imagginary-600 hover:bg-imagginary-500 text-black font-semibold transition-colors"
+                  onClick={(e) => { e.stopPropagation(); onBuyCredits(); }}
+                >
+                  Get more credits
                 </button>
               )}
               {onOpenRules && refusedForContent(progress?.error) && (

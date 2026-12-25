@@ -1,0 +1,40 @@
+name: Free drawing engine
+
+# Installs the free engine as on a new customer's computer. Its packages come from other projects,
+# so it can break without any change in this repository.
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths: ['public/localSetup.mjs', 'public/voice.mjs', 'scripts/check-engine.mjs', '.github/workflows/engine.yml']
+
+permissions:
+  contents: read
+
+concurrency: # a newer upload makes the older check pointless
+  group: engine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: Fresh setup (${{ matrix.os }}${{ matrix.card && ', NVIDIA parts' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        card: ['']
+        include: # these computers have no card: this shows that its parts install and start
+          - { os: windows-latest, card: cu128 }
+          - { os: windows-latest, card: cu126 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm run check-engine
+        env:
+          CARD: ${{ matrix.card }}

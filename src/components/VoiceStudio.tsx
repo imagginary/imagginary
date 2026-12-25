@@ -16,6 +16,7 @@ import { lipSyncService, audioSeconds, fileUrl } from '../services/LipSyncServic
 import { licenseService, creditCost } from '../services/LicenseService';
 import { VOICE_CLONING } from '../../supabase/functions/_shared/pricing';
 import { isCanceled } from '../services/CloudService';
+import { useEscape } from '../hooks/useEscape';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -180,6 +181,9 @@ function ProgressBar({ pct, label }: { pct: number; label: string }) {
 
 // ── Main component ────────────────────────────────────────────────────────────
 
+/** The result stands below the edge of the window, so it is brought into view when it appears. */
+const showResult = (box: HTMLDivElement | null) => box?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
 export default function VoiceStudio({
   panel,
   characters,
@@ -193,6 +197,7 @@ export default function VoiceStudio({
   onVoiceGenerationStart,
   onVoiceGenerationEnd,
 }: VoiceStudioProps) {
+  useEscape(onClose);
   const [engine, setEngine] = useState<VoiceEngineStatus | null>(null);
   const [isInstalling, setIsInstalling] = useState(false);
   const [installMessage, setInstallMessage] = useState('');
@@ -766,14 +771,13 @@ export default function VoiceStudio({
 
               {/* ── Result ──────────────────────────────────────────────────── */}
               {generatedWavPath && genState === 'done' && (
-                <div className="rounded-lg border border-gray-700 bg-gray-900 p-4 space-y-3">
+                <div ref={showResult} className="rounded-lg border border-gray-700 bg-gray-900 p-4 space-y-3">
                   <div className="flex items-center gap-2">
                     <CheckCircle className="w-4 h-4 text-green-400" />
                     <p className="text-xs font-semibold text-gray-200">
                       {usedBuiltIn && engine.online ? 'Done, with a built-in voice: the online voices did not answer' : 'Voice generated'}
                     </p>
                   </div>
-                  <p className="text-[10px] text-gray-600 font-mono truncate">{generatedWavPath}</p>
                   <div className="flex items-center gap-2">
                     <button onClick={handlePlayResult} className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs text-gray-300 hover:text-white bg-gray-800 hover:bg-gray-700 transition-colors">
                       {isPlayingResult ? <><Pause className="w-3 h-3" /> Pause</> : <><Play className="w-3 h-3" /> Play</>}

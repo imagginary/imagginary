@@ -13,6 +13,7 @@
 import { createClient, RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
 import { Project } from '../types';
 import { settingsService } from './SettingsService';
+import { load } from './regionEdit';
 import { SharedSession } from './SharedSession';
 
 export type SharedStudioEvent =
@@ -34,9 +35,8 @@ const SESSION_EVENTS = ['hello', 'parts', 'want', 'piece'];
 const RECONNECT_MS = 3000;
 
 async function drawn(picture: string, type: string, quality?: number): Promise<string> {
-  const image = new Image();
-  image.src = picture;
-  await image.decode();
+  // Not image.decode(): in a window behind another one it may never finish.
+  const image = await load(picture);
   const canvas = document.createElement('canvas');
   canvas.width = image.naturalWidth;
   canvas.height = image.naturalHeight;

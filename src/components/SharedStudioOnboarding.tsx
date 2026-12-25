@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import { settingsService } from '../services/SettingsService';
+import { useEscape } from '../hooks/useEscape';
 
 interface Props {
   /** Opened from a teammate's invite: the address of their Supabase project. */
@@ -10,6 +11,7 @@ interface Props {
 }
 
 export default function SharedStudioOnboarding({ inviteUrl, onClose, onConfigured }: Props) {
+  useEscape(onClose);
   const [url, setUrl] = useState(inviteUrl || settingsService.getKey('supabaseUrl'));
   const [anonKey, setAnonKey] = useState(inviteUrl && inviteUrl !== settingsService.getKey('supabaseUrl') ? '' : settingsService.getKey('supabaseAnonKey'));
   const [saved, setSaved] = useState(false);
@@ -51,7 +53,7 @@ export default function SharedStudioOnboarding({ inviteUrl, onClose, onConfigure
           <p className="text-[11px] text-gray-400 leading-relaxed">
             {inviteUrl === undefined
               ? "Shared Studio uses Supabase for real-time collaboration — it's free and takes about 2 minutes to set up."
-              : 'To join, you need the anon key of the team\'s Supabase project. Ask the person who invited you, and paste it below. You only do this once.'}
+              : 'To join, you need the publishable key of the team\'s Supabase project. Ask the person who invited you, and paste it below. You only do this once.'}
           </p>
 
           {inviteUrl === undefined && (<>
@@ -79,7 +81,7 @@ export default function SharedStudioOnboarding({ inviteUrl, onClose, onConfigure
             </li>
             <li className="flex gap-3 text-[11px] text-gray-300">
               <span className="text-violet-400 font-bold shrink-0">2.</span>
-              <span>In your Supabase project → <strong className="text-gray-200">Settings → API</strong> → copy the <strong className="text-gray-200">Project URL</strong> and <strong className="text-gray-200">anon public key</strong>.</span>
+              <span>In your Supabase project press <strong className="text-gray-200">Connect</strong> at the top and copy the <strong className="text-gray-200">Project URL</strong> and the <strong className="text-gray-200">Publishable key</strong>.</span>
             </li>
             <li className="flex gap-3 text-[11px] text-gray-300">
               <span className="text-violet-400 font-bold shrink-0">3.</span>
@@ -100,12 +102,12 @@ export default function SharedStudioOnboarding({ inviteUrl, onClose, onConfigure
               />
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs text-gray-400">Anon Key</label>
+              <label className="text-xs text-gray-400">Publishable key</label>
               <input
                 type="password"
                 value={anonKey}
                 onChange={(e) => { setAnonKey(e.target.value); setSaved(false); }}
-                placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                placeholder="sb_publishable_…"
                 className="w-full bg-gray-900 border border-gray-700 focus:border-violet-500 rounded px-3 py-2 text-xs text-gray-100 placeholder-gray-600 outline-none font-mono transition-colors"
               />
             </div>

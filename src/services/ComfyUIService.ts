@@ -389,8 +389,8 @@ export class ComfyUIService {
       prompt.shotType,
       detailsEntry,
       prompt.background,
-      `${prompt.lighting} lighting`,
-      `${prompt.angle} angle`,
+      /light(ing|s)?$/i.test(prompt.lighting) ? prompt.lighting : `${prompt.lighting} lighting`,
+      /angle|view|overhead|level/i.test(prompt.angle) ? prompt.angle : `${prompt.angle} angle`,
       prompt.mood,
       prompt.timeOfDay !== 'day' ? prompt.timeOfDay : null,
       styleSuffix,
@@ -417,6 +417,8 @@ export class ComfyUIService {
    */
   private async cloudOrLocal(cost: number, cloud: () => Promise<string>, local: () => Promise<string>, onProgress?: ProgressFn): Promise<string> {
     if (!licenseService.isPro()) return local();
+    // Bought or renewed credits may not have arrived here yet, so ask before saying no.
+    if (!licenseService.hasCredits(cost)) await licenseService.refreshCredits();
     let reason = `You need ${cost} credit${cost === 1 ? '' : 's'} for this and have ${licenseService.getRemainingCredits()}.`;
     if (licenseService.hasCredits(cost)) {
       try {
@@ -468,10 +470,11 @@ export class ComfyUIService {
     }).join('; ');
     const styleWords = style?.promptSuffix ?? getStyleSuffix(prompt);
     const text = shotText({ ...shot, characters: describe(withReferences && !twoSteps ? 1 : 0), style: styleWords });
+    const inStyle = async (image: string) => (wantsGrey(styleWords) ? toGrey(image) : image);
     const finished = (image: string) => {
       telemetryService.track('panel_generated_cloud', { characters: references.length > 0 });
       onProgress?.(100, 'Done');
-      return wantsGrey(styleWords) ? toGrey(image) : image;
+      return inStyle(image);
     };
 
     if (best) {
@@ -503,7 +506,7 @@ export class ComfyUIService {
         }
       }
       return finished(image);
-    }, () => this.generateImageLocal(prompt, aspectRatio, onProgress, characterIds, style, shotAngle), onProgress);
+    }, async () => inStyle(await this.generateImageLocal(prompt, aspectRatio, onProgress, characterIds, style, shotAngle)), onProgress);
   }
 
   private async generateImageLocal(
