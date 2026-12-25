@@ -39,7 +39,7 @@ export default function ShareProjectModal({ projectId, onClose }: Props) {
 
         <div className="px-5 py-5 space-y-4">
           <p className="text-[11px] text-gray-400 leading-relaxed">
-            Share this link with your team. They need Imagginary Studio, and the first time also the anon key from your Settings → Shared Studio. Keep the project open: teammates get it, with its pictures, from you.
+            Share this link with your team. They need Imagginary Studio, and the first time also the publishable key from your Settings → Shared Studio. Keep the project open: teammates get it, with its pictures, from you.
           </p>
 
           <div className="space-y-1.5">
@@ -67,7 +67,7 @@ export default function ShareProjectModal({ projectId, onClose }: Props) {
             <ol className="text-[11px] text-gray-500 leading-relaxed list-decimal list-inside space-y-0.5">
               <li>Share the invite link above</li>
               <li>Teammate opens Imagginary Studio</li>
-              <li>Teammate clicks the link and, the first time, pastes the anon key</li>
+              <li>Teammate clicks the link and, the first time, pastes the publishable key</li>
               <li>The project opens with all its pictures, and changes sync in real time</li>
               <li>Motion clips and voices stay on the computer that made them</li>
             </ol>

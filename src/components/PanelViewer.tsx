@@ -6,6 +6,7 @@ import { AspectRatio, getAspectRatio, DEFAULT_ASPECT_RATIO_ID } from '../data/As
 import { settingsService } from '../services/SettingsService';
 import { licenseService, creditCost } from '../services/LicenseService';
 import { FEATURES } from '../../supabase/functions/_shared/pricing';
+import { load } from '../services/regionEdit';
 import { outOfCredits, refusedForContent } from '../data/ContentRules';
 import { fileUrl } from '../services/LipSyncService';
 import type { MotionEngine } from '../services/ComfyUIService';
@@ -331,10 +332,8 @@ export default function PanelViewer({
   async function handleApplyEdit() {
     if (!panel?.generatedImageData || !hasMask || !editDescription.trim() || !onInpaintEdit) return;
     // The mask must match the picture, which can be larger than the panel's nominal size.
-    const picture = new Image();
-    picture.src = panel.generatedImageData;
-    await picture.decode().catch(() => {});
-    const maskData = exportMask(picture.naturalWidth || aspectRatio.width, picture.naturalHeight || aspectRatio.height);
+    const picture = await load(panel.generatedImageData).catch(() => null);
+    const maskData = exportMask(picture?.naturalWidth || aspectRatio.width, picture?.naturalHeight || aspectRatio.height);
     onInpaintEdit(panel.id, maskData, editDescription.trim());
     setEditMode(false);
     setEditDescription('');

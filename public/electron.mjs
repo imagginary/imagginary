@@ -105,6 +105,8 @@ function createMainWindow() {
     trafficLightPosition: { x: 16, y: 15 }, // centred in the 44 px title bar, which leaves room for them
     backgroundColor: '#030712',
     webPreferences: {
+      // Drawing a script and sharing pictures go on at full speed while another window is in front.
+      backgroundThrottling: false,
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,

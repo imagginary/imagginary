@@ -388,20 +388,20 @@ export default function SettingsModal({ isPro, isStudio = false, drawing, setup,
                   />
                 </div>
 
-                {/* Anon key */}
+                {/* Publishable key */}
                 <div className="space-y-1.5">
-                  <label className="text-xs text-gray-400">Anon Key</label>
+                  <label className="text-xs text-gray-400">Publishable key</label>
                   <input
                     type="password"
                     value={supabaseAnonKey}
                     onChange={(e) => { setSupabaseAnonKey(e.target.value); setSupabaseSaved(false); }}
-                    placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                    placeholder="sb_publishable_…"
                     className="w-full bg-gray-900 border border-gray-700 focus:border-imagginary-500 rounded px-3 py-2 text-xs text-gray-100 placeholder-gray-600 outline-none font-mono transition-colors"
                   />
                 </div>
 
                 <p className="text-[10px] text-gray-700 leading-relaxed">
-                  After creating your project: Settings → API → copy Project URL and anon public key.
+                  After creating your project: press Connect at the top and copy the Project URL and the Publishable key.
                 </p>
 
                 <button
@@ -415,24 +415,24 @@ export default function SettingsModal({ isPro, isStudio = false, drawing, setup,
                   <p className="text-xs font-medium text-gray-300 mb-1">Revoke shared access</p>
                   <p className="text-xs text-gray-500 mb-2">
                     If an invite link was shared somewhere it shouldn't have been, revoke access
-                    immediately. This generates a new anon key in your Supabase project and
-                    invalidates all existing invite links.
+                    immediately: make a new publishable key in your Supabase project and delete the
+                    old one. Nobody can join with the old key any more.
                   </p>
                   <button
                     onClick={() => {
                       const projectSlug = supabaseUrl.trim().match(/https:\/\/([^.]+)\.supabase\.co/)?.[1];
                       const target = projectSlug
-                        ? `${supabaseUrl.trim()}/project/${projectSlug}/settings/api`
+                        ? `https://supabase.com/dashboard/project/${projectSlug}/settings/api-keys`
                         : 'https://supabase.com/dashboard';
                       window.electronAPI?.openExternal(target);
                     }}
                     className="text-xs bg-red-500/10 hover:bg-red-500/20 text-red-400 px-3 py-2 rounded-lg border border-red-500/30 flex items-center gap-1.5 transition-colors"
                   >
                     <ExternalLink className="w-3 h-3" />
-                    Regenerate anon key on Supabase →
+                    Open the keys on Supabase →
                   </button>
                   <p className="text-xs text-gray-600 mt-2">
-                    After regenerating, paste the new key above and click Save. Update it on
+                    Then paste the new key above and click Save. Update it on
                     every device you and your collaborators use.
                   </p>
                 </div>
